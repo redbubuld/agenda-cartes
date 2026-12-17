@@ -1,5 +1,5 @@
 // Service worker : fait marcher l'app hors ligne et reçoit les images partagées.
-const CACHE = 'agenda-cartes-v1';
+const CACHE = 'agenda-cartes-v2'; // change ce numéro à chaque mise à jour
 const FICHIERS = [
   './', './index.html', './style.css', './app.js', './manifest.webmanifest',
   './lib/js-yaml.min.js', './lib/qrcode.js', './lib/jsQR.js',
@@ -35,16 +35,22 @@ self.addEventListener('fetch', (e) => {
     return;
   }
 
-  // Fichiers de l'app : on répond vite avec le cache, et on met à jour en arrière-plan
+  // Fichiers de l'app : on prend la version en ligne (mises à jour immédiates),
+  // et la copie en cache si le réseau ne répond pas (hors ligne).
   if (e.request.method === 'GET' && url.origin === self.location.origin) {
     e.respondWith((async () => {
       const c = await caches.open(CACHE);
-      const enCache = await c.match(e.request, { ignoreSearch: true });
-      const reseau = fetch(e.request).then((r) => {
+      try {
+        const r = await Promise.race([
+          fetch(e.request),
+          new Promise((_, ko) => setTimeout(() => ko(new Error('lent')), 4000))
+        ]);
         if (r.ok) c.put(e.request, r.clone());
         return r;
-      }).catch(() => enCache);
-      return enCache || reseau;
+      } catch {
+        const enCache = await c.match(e.request, { ignoreSearch: true });
+        return enCache || Response.error();
+      }
     })());
   }
 });

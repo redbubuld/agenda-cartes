@@ -116,6 +116,7 @@ const etat = {
   cibleScan: null,         // carte depuis laquelle on a lancé "Scanner pour compléter"
   chargement: null,        // texte affiché pendant une attente
   voirPasses: false,
+  edition: false,          // mode édition d'une carte
   besoinConnexion: false
 };
 const reglages = () => stock.lire('reglages', { clientId: '', geminiKey: '', modele: 'gemini-flash-latest', agenda: 'primary' });
@@ -505,6 +506,7 @@ function vueListe() {
     if (etat.besoinConnexion || (!DEMO && !jetonValide())) {
       corps += `<div class="bandeau">${svg(ICO.agenda, '#1B1B1F')}<span>Connecte Google Agenda pour voir tes cartes à jour.</span><button class="puce active" data-action="connecter">Se connecter</button></div>`;
     }
+    corps += blocInstallation(true);
     if (typesPresents.length > 1) {
       corps += `<div class="puces" role="group" aria-label="Filtrer par type">
         <button class="puce${etat.filtre === 'tous' ? ' active' : ''}" data-action="filtre" data-type="tous">Tous</button>
@@ -568,17 +570,17 @@ function vueDetail() {
   }
   if (d.idees.length) {
     blocs.push(`<div class="bloc"><div class="bloc-titre">${svg(ICO.etoile, '#5B3FC4', 18)}À faire<span class="compte">${d.idees.length}</span></div>
-      ${d.idees.map((x, i) => `<div class="item"><span class="pastille" style="background:#5B3FC4;margin-top:6px;width:8px;height:8px"></span><span class="txt">${esc(x)}</span><button class="suppr" data-action="retirer" data-liste="idees" data-i="${i}" aria-label="Retirer">${svg(ICO.fermer, 'currentColor', 16)}</button></div>`).join('')}</div>`);
+      ${d.idees.map((x, i) => `<div class="item"><span class="pastille" style="background:#5B3FC4;margin-top:6px;width:8px;height:8px"></span><span class="txt">${esc(x)}</span>${boutonRetirer('idees', i)}</div>`).join('')}</div>`);
   }
   if (d.astuces.length) {
     blocs.push(`<div class="bloc jaune"><div class="bloc-titre">${svg(ICO.ampoule, '#7A5A00', 18)}Astuces</div>
-      ${d.astuces.map((x, i) => `<div class="item"><span class="txt">• ${esc(x)}</span><button class="suppr" data-action="retirer" data-liste="astuces" data-i="${i}" aria-label="Retirer">${svg(ICO.fermer, 'currentColor', 16)}</button></div>`).join('')}</div>`);
+      ${d.astuces.map((x, i) => `<div class="item"><span class="txt">• ${esc(x)}</span>${boutonRetirer('astuces', i)}</div>`).join('')}</div>`);
   }
   if (d.checklist.length) {
     const faits = d.checklist.filter((x) => x.fait).length;
     blocs.push(`<div class="bloc"><div class="bloc-titre">${svg(ICO.liste, '#0F7B6C', 18)}Check-list<span class="compte" style="color:#0F7B6C">${faits} / ${d.checklist.length}</span></div>
       <div class="progres"><div style="width:${Math.round(faits / d.checklist.length * 100)}%"></div></div>
-      ${d.checklist.map((x, i) => `<div class="item"><label class="coche${x.fait ? ' fait' : ''}" style="flex:1"><input type="checkbox" data-action="cocher" data-i="${i}" ${x.fait ? 'checked' : ''} style="accent-color:#0F7B6C"><span>${esc(x.texte)}</span></label><button class="suppr" data-action="retirer" data-liste="checklist" data-i="${i}" aria-label="Retirer">${svg(ICO.fermer, 'currentColor', 16)}</button></div>`).join('')}</div>`);
+      ${d.checklist.map((x, i) => `<div class="item"><label class="coche${x.fait ? ' fait' : ''}" style="flex:1"><input type="checkbox" data-action="cocher" data-i="${i}" ${x.fait ? 'checked' : ''} style="accent-color:#0F7B6C"><span>${esc(x.texte)}</span></label>${boutonRetirer('checklist', i)}</div>`).join('')}</div>`);
   }
   const lienCarte = lieuTexte ? `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(d.adresse || c.lieu)}` : '';
   blocs.push(`<div class="boutons">
@@ -588,13 +590,22 @@ function vueDetail() {
   if (d.historique.length) {
     blocs.push(`<p class="histo"><b>Historique</b><br>${d.historique.slice(-8).reverse().map((h) => `${esc(fmtCourt.format(dateLocale(String(h.date))))} · ${esc(h.action)}`).join('<br>')}</p>`);
   }
-  blocs.push(`<button class="bouton danger" data-action="supprimer">${svg(ICO.poubelle, '#A3261E', 18)}Supprimer la carte</button>`);
+  if (etat.edition) {
+    blocs.unshift(`<div class="bloc" style="border:2px dashed ${T.couleur}">
+      <div class="bloc-titre">${svg(ICO.modifier, T.couleur, 18)}Mode édition</div>
+      <p class="aide">Ajoute des infos avec les boutons en bas, retire un élément avec sa corbeille, ou modifie les infos principales.</p>
+      <button class="bouton" data-action="modifier">${svg(ICO.agenda, '#1B1B1F', 18)}Modifier titre, date, lieu, rappels…</button>
+      <button class="bouton danger" data-action="supprimer">${svg(ICO.poubelle, '#A3261E', 18)}Supprimer la carte</button>
+    </div>`);
+  }
 
   return `<header class="tete" style="background:${T.couleur}">
       ${motif(c.type, 170)}
       <div class="ligne-boutons">
         <button class="rond clair" data-action="${parent ? 'ouvrir' : 'liste'}" ${parent ? `data-id="${esc(parent.id)}"` : ''} aria-label="Retour">${svg(ICO.retour, '#fff', 22)}</button>
-        <button class="rond clair" data-action="modifier" aria-label="Modifier">${svg(ICO.modifier, '#fff')}</button>
+        ${etat.edition
+          ? `<button class="puce" data-action="edition" style="height:44px;border:none;background:#fff;color:#1B1B1F;font-weight:700">${svg(ICO.coche, '#1B1B1F', 18, 2.4)}Terminer</button>`
+          : `<button class="rond clair" data-action="edition" aria-label="Passer en mode édition">${svg(ICO.modifier, '#fff')}</button>`}
       </div>
       <span class="type">${esc(T.nom)}${parent ? ` · ${esc(parent.titre)}` : ''}</span>
       <h1>${esc(c.titre)}</h1>
@@ -602,10 +613,14 @@ function vueDetail() {
       ${n >= 0 ? `<div class="badges" style="margin-top:8px"><span class="badge jaune">${esc(texteDans(n))}</span>${c.rappels.map((m) => `<span class="badge">${esc(nomRappel(m))}</span>`).join('')}</div>` : ''}
     </header>
     <div class="page" style="padding-top:18px">${blocs.join('')}</div>
-    <div class="barre-bas">
+    ${etat.edition ? `<div class="barre-bas">
       <button class="principal" style="background:${T.couleur}" data-action="scanner-ici">${svg(ICO.scan, '#FFE08A')}Scanner pour compléter</button>
       <button class="plus" data-action="ajouter" aria-label="Ajouter une note, une astuce, une tâche ou une idée">${svg(ICO.plus, '#3D2E00', 24, 2.4)}</button>
-    </div>`;
+    </div>` : ''}`;
+}
+function boutonRetirer(liste, i) {
+  if (!etat.edition) return '';
+  return `<button class="suppr" data-action="retirer" data-liste="${liste}" data-i="${i}" aria-label="Retirer">${svg(ICO.poubelle, '#A3261E', 18)}</button>`;
 }
 function dessinerQR() {
   const zone = $('#zone-qr');
@@ -738,6 +753,7 @@ function vueReglages() {
         <div class="champ"><label for="g-mod">Modèle</label><input id="g-mod" name="modele" value="${esc(r.modele)}"></div>
         <p class="aide">La clé reste uniquement sur ce téléphone. « gemini-flash-latest » suit automatiquement le dernier modèle Flash.</p>
       </div>
+      ${blocInstallation(false)}
       <button type="submit" class="bouton noir" style="min-height:54px">Enregistrer les réglages</button>
       ${r.clientId ? '<button type="button" class="bouton" data-action="connecter">Connecter / reconnecter Google</button>' : ''}
     </form>
@@ -806,7 +822,9 @@ app.addEventListener('click', async (e) => {
   if (!el) return;
   const a = el.dataset.action;
   if (a === 'cocher') return; // géré par "change"
-  if (a === 'ouvrir') { etat.courante = el.dataset.id; etat.vue = 'detail'; afficher(); window.scrollTo(0, 0); }
+  if (a === 'ouvrir') { etat.courante = el.dataset.id; etat.vue = 'detail'; etat.edition = false; afficher(); window.scrollTo(0, 0); }
+  else if (a === 'edition') { etat.edition = !etat.edition; afficher(); }
+  else if (a === 'installer') { if (invitationInstall) { invitationInstall.prompt(); const r = await invitationInstall.userChoice; if (r.outcome === 'accepted') invitationInstall = null; afficher(); } }
   else if (a === 'liste') { etat.vue = 'liste'; afficher(); }
   else if (a === 'reglages') { etat.vue = 'reglages'; afficher(); }
   else if (a === 'filtre') { etat.filtre = el.dataset.type; afficher(); }
@@ -910,9 +928,24 @@ function donneesDemo() {
   ].sort((a, z) => a.debut.localeCompare(z.debut));
 }
 
+// ---------- Installation sur l'écran d'accueil ----------
+let invitationInstall = null;
+const estInstallee = () => window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); invitationInstall = e; afficher(); });
+window.addEventListener('appinstalled', () => { invitationInstall = null; toast('App installée sur ton écran d’accueil ✓'); afficher(); });
+function blocInstallation(compact) {
+  if (estInstallee()) return compact ? '' : `<div class="bloc"><div class="bloc-titre">${svg(ICO.coche, '#0F7B6C', 18)}L’app est installée</div></div>`;
+  if (invitationInstall) {
+    return `<div class="bandeau">${svg(ICO.plus, '#1B1B1F')}<span>Installe l’app sur ton écran d’accueil pour l’ouvrir comme une vraie app.</span><button class="puce active" data-action="installer">Installer</button></div>`;
+  }
+  if (compact) return '';
+  return `<div class="bloc"><div class="bloc-titre">${svg(ICO.plus, '#1B1B1F', 18)}Installer l’app</div>
+    <p class="aide">Dans Chrome, touche le menu <b>⋮</b> en haut à droite, puis <b>Ajouter à l’écran d’accueil</b> ou <b>Installer l’application</b>.</p></div>`;
+}
+
 // ---------- Démarrage ----------
 async function demarrer() {
-  if ('serviceWorker' in navigator && !DEMO) navigator.serviceWorker.register('sw.js').catch(() => {});
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
   afficher();
   // Image reçue via le menu "Partager"
   if (new URLSearchParams(location.search).has('partage')) {
