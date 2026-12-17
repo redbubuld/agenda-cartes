@@ -1,0 +1,930 @@
+'use strict';
+/* =========================================================================
+   Agenda Cartes — web app (PWA)
+   Les événements sont stockés dans Google Agenda :
+   - titre, dates, lieu et rappels dans les champs normaux ;
+   - toutes les autres infos en YAML à la fin de la description.
+   Les screens sont lus par Gemini (clé API stockée uniquement sur le téléphone).
+   ========================================================================= */
+
+// ---------- Types d'événements (la palette) ----------
+const TYPES = {
+  sante:   { nom: 'Santé',         couleur: '#0F7B6C', icone: 'M12 21s-8-5-8-11a4.5 4.5 0 0 1 8-3 4.5 4.5 0 0 1 8 3c0 6-8 11-8 11z', rappels: [1440, 60] },
+  sortie:  { nom: 'Sortie',        couleur: '#5B3FC4', icone: 'M9 18V5l12-2v13M9 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0zM21 16a3 3 0 1 1-6 0 3 3 0 0 1 6 0z', rappels: [1440, 180] },
+  voyage:  { nom: 'Voyage',        couleur: '#C2491A', icone: 'M2 16l20-6-2-3-7 2-5-5-2 1 3 6-5 2-2-2-1 1z', rappels: [10080, 1440] },
+  travail: { nom: 'Travail',       couleur: '#2456C9', icone: 'M4 8h16v11H4zM9 8V5h6v3', rappels: [1440, 30] },
+  sport:   { nom: 'Sport',         couleur: '#3B7A1E', icone: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM3 12h18M12 3c3 3 3 15 0 18', rappels: [1440, 60] },
+  repas:   { nom: 'Repas',         couleur: '#B3245A', icone: 'M7 3v8M5 3v5a2 2 0 0 0 4 0V3M7 11v10M17 3c-2 2-2 7 0 8v10', rappels: [180] },
+  admin:   { nom: 'Administratif', couleur: '#4A5468', icone: 'M6 3h9l4 4v14H6zM14 3v5h5M9 13h7M9 17h5', rappels: [1440, 60] },
+  perso:   { nom: 'Perso',         couleur: '#8A5A00', icone: 'M9 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM3 20c0-3 3-5 6-5s6 2 6 5M17 11a3 3 0 1 0 0-6M21 20c0-2-1-4-4-5', rappels: [1440] },
+  autre:   { nom: 'Autre',         couleur: '#5F5A55', icone: 'M5 12h.01M12 12h.01M19 12h.01', rappels: [1440] }
+};
+const typeDe = (t) => TYPES[t] || TYPES.autre;
+
+const ICO = {
+  scan: 'M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3M7 12h10',
+  plus: 'M12 5v14M5 12h14',
+  retour: 'M15 6l-6 6 6 6',
+  modifier: 'M4 20h4L19 9l-4-4L4 16v4zM13 7l4 4',
+  fermer: 'M6 6l12 12M18 6L6 18',
+  lieu: 'M12 21s-7-6.5-7-12a7 7 0 0 1 14 0c0 5.5-7 12-7 12zM12 11.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5z',
+  itineraire: 'M3 11l18-8-8 18-2-8z',
+  agenda: 'M3 5h18v16H3zM3 10h18M8 3v4M16 3v4',
+  coche: 'M5 12l5 5L20 7',
+  etoile: 'M12 3l2.5 6 6.5.5-5 4.5 1.5 6.5L12 17l-5.5 3.5L8 14 3 9.5 9.5 9z',
+  ampoule: 'M9 18h6M10 21h4M12 3a6 6 0 0 0-4 10.5c1 1 1.5 2 1.5 3.5h5c0-1.5.5-2.5 1.5-3.5A6 6 0 0 0 12 3z',
+  ticket: 'M4 7h16v4a2 2 0 0 0 0 4v4H4v-4a2 2 0 0 0 0-4z',
+  liste: 'M9 11l3 3 8-8M20 12v7a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h11',
+  note: 'M5 4h14v12l-4 4H5zM15 20v-4h4',
+  reglages: 'M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM4 12h2M18 12h2M12 4v2M12 18v2M6.3 6.3l1.4 1.4M16.3 16.3l1.4 1.4M6.3 17.7l1.4-1.4M16.3 7.7l1.4-1.4',
+  actualiser: 'M21 12a9 9 0 1 1-3-6.7L21 8M21 3v5h-5',
+  poubelle: 'M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3',
+  etincelle: 'M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z',
+  tel: 'M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2z',
+  lien: 'M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1'
+};
+function svg(d, couleur = 'currentColor', taille = 20, epaisseur = 2) {
+  return `<svg aria-hidden="true" width="${taille}" height="${taille}" viewBox="0 0 24 24" fill="none" stroke="${couleur}" stroke-width="${epaisseur}" stroke-linecap="round" stroke-linejoin="round"><path d="${d}"/></svg>`;
+}
+// Motif décoratif propre à chaque type (la touche de fantaisie)
+function motif(type, taille = 150) {
+  const b = 'fill="none" stroke="#fff" stroke-opacity=".16"';
+  const m = {
+    sante: `<circle cx="75" cy="75" r="55" ${b} stroke-width="18"/><circle cx="75" cy="75" r="22" fill="#fff" fill-opacity=".1"/>`,
+    sortie: `<path d="M75 12 L88 58 L136 60 L97 88 L112 134 L75 106 L38 134 L53 88 L14 60 L62 58 Z" fill="#fff" fill-opacity=".11"/>`,
+    voyage: `<path d="M5 120 Q45 70 85 100 T165 80" ${b} stroke-width="9" stroke-linecap="round"/><circle cx="100" cy="45" r="16" fill="#FFE08A"/>`,
+    travail: `<rect x="30" y="30" width="60" height="60" rx="14" ${b} stroke-width="12"/><rect x="80" y="80" width="40" height="40" rx="10" fill="#fff" fill-opacity=".1"/>`,
+    sport: `<circle cx="80" cy="70" r="50" ${b} stroke-width="10"/><path d="M30 70h100M80 20c22 25 22 75 0 100" ${b} stroke-width="8"/>`,
+    repas: `<circle cx="40" cy="50" r="10" fill="#fff" fill-opacity=".14"/><circle cx="80" cy="40" r="14" fill="#fff" fill-opacity=".12"/><circle cx="110" cy="80" r="20" fill="#fff" fill-opacity=".1"/><circle cx="65" cy="95" r="8" fill="#fff" fill-opacity=".14"/>`,
+    admin: `<path d="M20 40h110M20 70h110M20 100h80" ${b} stroke-width="10" stroke-linecap="round"/>`,
+    perso: `<path d="M75 125s-48-30-48-62a26 26 0 0 1 48-14 26 26 0 0 1 48 14c0 32-48 62-48 62z" fill="#fff" fill-opacity=".11"/>`,
+    autre: `<circle cx="75" cy="75" r="50" ${b} stroke-width="14"/>`
+  };
+  return `<svg class="motif" aria-hidden="true" width="${taille}" height="${taille}" viewBox="0 0 150 150">${m[type] || m.autre}</svg>`;
+}
+
+// ---------- Petits outils ----------
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const $ = (sel, racine = document) => racine.querySelector(sel);
+const stock = {
+  lire(k, defaut) { try { const v = localStorage.getItem('ac_' + k); return v === null ? defaut : JSON.parse(v); } catch { return defaut; } },
+  ecrire(k, v) { try { localStorage.setItem('ac_' + k, JSON.stringify(v)); } catch { /* stockage plein ou bloqué */ } }
+};
+const pad = (n) => String(n).padStart(2, '0');
+const ymd = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const hm = (d) => `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+function dateLocale(s) { const [y, m, j] = s.split('-').map(Number); return new Date(y, m - 1, j); }
+function ajouterJours(s, n) { const d = dateLocale(s); d.setDate(d.getDate() + n); return ymd(d); }
+const fmtJour = new Intl.DateTimeFormat('fr-BE', { weekday: 'short', day: 'numeric', month: 'short' });
+const fmtJourLong = new Intl.DateTimeFormat('fr-BE', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+const fmtCourt = new Intl.DateTimeFormat('fr-BE', { day: 'numeric', month: 'short' });
+const FUSEAU = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Europe/Brussels';
+function joursAvant(d) {
+  const a = new Date(); a.setHours(0, 0, 0, 0);
+  const b = new Date(d); b.setHours(0, 0, 0, 0);
+  return Math.round((b - a) / 86400000);
+}
+function texteDans(n) {
+  if (n === 0) return "Aujourd'hui";
+  if (n === 1) return 'Demain';
+  if (n > 1) return `Dans ${n} jours`;
+  if (n === -1) return 'Hier';
+  return `Il y a ${-n} jours`;
+}
+const RAPPELS = [
+  { m: 10080, t: '1 semaine' }, { m: 2880, t: '2 jours' }, { m: 1440, t: 'La veille' },
+  { m: 180, t: '3 h avant' }, { m: 60, t: '1 h avant' }, { m: 15, t: '15 min avant' }
+];
+const nomRappel = (m) => (RAPPELS.find((r) => r.m === m) || { t: `${m} min avant` }).t;
+
+function toast(msg, duree = 3500) {
+  const t = $('#toast');
+  t.textContent = msg;
+  t.classList.add('visible');
+  clearTimeout(toast.minuterie);
+  toast.minuterie = setTimeout(() => t.classList.remove('visible'), duree);
+}
+
+// ---------- État ----------
+const etat = {
+  vue: 'liste',            // liste | detail | rattacher | verifier | reglages
+  filtre: 'tous',
+  cartes: stock.lire('cache', []),   // copie locale pour le hors-ligne
+  courante: null,          // id de la carte affichée
+  brouillon: null,         // carte en cours de vérification / modification
+  scan: null,              // résultat du dernier scan
+  cibleScan: null,         // carte depuis laquelle on a lancé "Scanner pour compléter"
+  chargement: null,        // texte affiché pendant une attente
+  voirPasses: false,
+  besoinConnexion: false
+};
+const reglages = () => stock.lire('reglages', { clientId: '', geminiKey: '', modele: 'gemini-flash-latest', agenda: 'primary' });
+const DEMO = new URLSearchParams(location.search).has('demo');
+
+// ---------- Google Agenda ----------
+const SCOPE = 'https://www.googleapis.com/auth/calendar.events';
+let jetonGoogle = stock.lire('jeton', null);
+
+function connecterGoogle() {
+  return new Promise((ok, ko) => {
+    const { clientId } = reglages();
+    if (!clientId) return ko(new Error('Ajoute d’abord ton identifiant Google (Client ID) dans les réglages.'));
+    if (!(window.google && google.accounts && google.accounts.oauth2)) return ko(new Error('Le service de connexion Google ne s’est pas chargé. Vérifie ta connexion internet.'));
+    const client = google.accounts.oauth2.initTokenClient({
+      client_id: clientId,
+      scope: SCOPE,
+      callback: (r) => {
+        if (r.error) return ko(new Error('Connexion Google refusée : ' + r.error));
+        jetonGoogle = { valeur: r.access_token, expire: Date.now() + (Number(r.expires_in || 3600) - 60) * 1000 };
+        stock.ecrire('jeton', jetonGoogle);
+        etat.besoinConnexion = false;
+        ok(jetonGoogle.valeur);
+      },
+      error_callback: (e) => ko(new Error('Connexion Google annulée (' + (e.type || 'erreur') + ').'))
+    });
+    client.requestAccessToken({ prompt: jetonGoogle ? '' : 'consent' });
+  });
+}
+const jetonValide = () => jetonGoogle && jetonGoogle.expire > Date.now();
+
+async function google_(methode, chemin, corps, requete, interactif = true) {
+  if (!jetonValide()) {
+    if (!interactif) { etat.besoinConnexion = true; throw new Error('RECONNEXION'); }
+    await connecterGoogle();
+  }
+  const url = new URL('https://www.googleapis.com/calendar/v3' + chemin);
+  if (requete) Object.entries(requete).forEach(([k, v]) => url.searchParams.set(k, v));
+  const r = await fetch(url, {
+    method: methode,
+    headers: { Authorization: 'Bearer ' + jetonGoogle.valeur, 'Content-Type': 'application/json' },
+    body: corps ? JSON.stringify(corps) : undefined
+  });
+  if (r.status === 401) {
+    jetonGoogle = null; stock.ecrire('jeton', null); etat.besoinConnexion = true;
+    throw new Error('Ta session Google a expiré : touche « Se reconnecter ».');
+  }
+  if (!r.ok) {
+    const t = await r.text();
+    throw new Error(`Google Agenda a répondu ${r.status}. ${t.slice(0, 160)}`);
+  }
+  return r.status === 204 ? null : r.json();
+}
+const cheminAgenda = () => `/calendars/${encodeURIComponent(reglages().agenda || 'primary')}/events`;
+
+// ---------- Conversion événement Google <-> carte ----------
+const SEPARATEUR = '──────── données de la carte (ne pas modifier) ────────';
+
+function nettoyerHtml(s) {
+  // Si la description a été modifiée dans Google Agenda, elle peut contenir du HTML.
+  if (!/<[a-z][\s\S]*>/i.test(s)) return s;
+  const t = s.replace(/<br\s*\/?>/gi, '\n').replace(/<\/(p|div|li)>/gi, '\n').replace(/<[^>]+>/g, '');
+  const zone = document.createElement('textarea');
+  zone.innerHTML = t;
+  return zone.value;
+}
+function lireDateGoogle(o, fin = false) {
+  if (!o) return null;
+  if (o.date) { const d = dateLocale(o.date); if (fin) d.setDate(d.getDate() - 1); return d; }
+  return new Date(o.dateTime);
+}
+function versCarte(ev) {
+  const priv = (ev.extendedProperties && ev.extendedProperties.private) || {};
+  let donnees = {};
+  const desc = nettoyerHtml(ev.description || '');
+  const i = desc.indexOf(SEPARATEUR);
+  if (i >= 0) {
+    try { donnees = jsyaml.load(desc.slice(i + SEPARATEUR.length)) || {}; } catch { donnees = {}; }
+  }
+  if (typeof donnees !== 'object' || Array.isArray(donnees)) donnees = {};
+  const journee = !!(ev.start && ev.start.date);
+  return {
+    id: ev.id,
+    parent: priv.parent || null,
+    type: TYPES[donnees.type] ? donnees.type : (TYPES[priv.type] ? priv.type : 'autre'),
+    titre: ev.summary || '(sans titre)',
+    lieu: ev.location || '',
+    journee,
+    debut: lireDateGoogle(ev.start).toISOString(),
+    fin: lireDateGoogle(ev.end, journee).toISOString(),
+    rappels: ((ev.reminders && ev.reminders.overrides) || []).map((o) => o.minutes),
+    lien: ev.htmlLink || '',
+    d: {
+      adresse: donnees.adresse || '', reference: donnees.reference || '', telephone: donnees.telephone || '',
+      qrcode: donnees.qrcode || '', qrformat: donnees.qrformat || '', notes: donnees.notes || '',
+      idees: Array.isArray(donnees.idees) ? donnees.idees.map(String) : [],
+      astuces: Array.isArray(donnees.astuces) ? donnees.astuces.map(String) : [],
+      checklist: Array.isArray(donnees.checklist) ? donnees.checklist.map((x) => ({ texte: String(x.texte ?? x), fait: !!x.fait })) : [],
+      champs: donnees.champs && typeof donnees.champs === 'object' ? donnees.champs : {},
+      historique: Array.isArray(donnees.historique) ? donnees.historique : []
+    }
+  };
+}
+function carteVersBrouillon(c) {
+  const deb = new Date(c.debut), fin = new Date(c.fin);
+  return {
+    id: c.id, parent: c.parent, type: c.type, titre: c.titre, lieu: c.lieu,
+    dateDebut: ymd(deb), heureDebut: c.journee ? '' : hm(deb),
+    dateFin: ymd(fin) === ymd(deb) ? '' : ymd(fin), heureFin: c.journee ? '' : hm(fin),
+    rappels: [...c.rappels], d: JSON.parse(JSON.stringify(c.d)), incertains: []
+  };
+}
+function sansVide(o) {
+  const r = {};
+  for (const [k, v] of Object.entries(o)) {
+    if (v === '' || v === null || v === undefined) continue;
+    if (Array.isArray(v) && !v.length) continue;
+    if (typeof v === 'object' && !Array.isArray(v) && !Object.keys(v).length) continue;
+    r[k] = v;
+  }
+  return r;
+}
+function construireDescription(b) {
+  const d = b.d, l = [];
+  if (d.adresse) l.push('📍 ' + d.adresse);
+  if (d.telephone) l.push('📞 ' + d.telephone);
+  if (d.reference) l.push('🔖 Réf. ' + d.reference);
+  Object.entries(d.champs || {}).forEach(([k, v]) => l.push(`• ${k} : ${v}`));
+  if (d.notes) l.push('', d.notes);
+  if (d.idees.length) { l.push('', 'À faire :'); d.idees.forEach((x) => l.push('• ' + x)); }
+  if (d.astuces.length) { l.push('', 'Astuces :'); d.astuces.forEach((x) => l.push('💡 ' + x)); }
+  if (d.checklist.length) { l.push('', 'Check-list :'); d.checklist.forEach((x) => l.push((x.fait ? '☑ ' : '☐ ') + x.texte)); }
+  const yaml = jsyaml.dump(sansVide({ type: b.type, ...d, historique: d.historique.slice(-20) }), { lineWidth: -1 });
+  return `${typeDe(b.type).nom}\n${l.join('\n')}\n\n${SEPARATEUR}\n${yaml}`;
+}
+function heureFinParDefaut(date, heure) {
+  const d = new Date(`${date}T${heure}:00`);
+  d.setHours(d.getHours() + 1);
+  return { date: ymd(d), heure: hm(d) };
+}
+function construireEvenement(b) {
+  const ev = {
+    summary: b.titre,
+    location: b.lieu || '',
+    description: construireDescription(b),
+    extendedProperties: { private: { agendaCartes: '1', type: b.type, parent: b.parent || '' } },
+    reminders: { useDefault: false, overrides: [...new Set(b.rappels)].slice(0, 5).map((m) => ({ method: 'popup', minutes: m })) }
+  };
+  if (!b.heureDebut) {
+    const fin = b.dateFin && b.dateFin >= b.dateDebut ? b.dateFin : b.dateDebut;
+    ev.start = { date: b.dateDebut };
+    ev.end = { date: ajouterJours(fin, 1) };
+  } else {
+    let finDate = b.dateFin || b.dateDebut, finHeure = b.heureFin;
+    if (!finHeure || `${finDate}T${finHeure}` <= `${b.dateDebut}T${b.heureDebut}`) {
+      const f = heureFinParDefaut(b.dateDebut, b.heureDebut); finDate = f.date; finHeure = f.heure;
+    }
+    ev.start = { dateTime: `${b.dateDebut}T${b.heureDebut}:00`, timeZone: FUSEAU };
+    ev.end = { dateTime: `${finDate}T${finHeure}:00`, timeZone: FUSEAU };
+  }
+  return ev;
+}
+const trace = (b, action) => { b.d.historique = [...(b.d.historique || []), { date: ymd(new Date()), action }]; };
+
+// ---------- Chargement / sauvegarde ----------
+async function charger(interactif = false) {
+  if (DEMO) { etat.cartes = donneesDemo(); return; }
+  if (!reglages().clientId) return;
+  const debut = new Date(); debut.setDate(debut.getDate() - 120);
+  const fin = new Date(); fin.setFullYear(fin.getFullYear() + 2);
+  try {
+    const r = await google_('GET', cheminAgenda(), null, {
+      privateExtendedProperty: 'agendaCartes=1', singleEvents: 'true', orderBy: 'startTime',
+      timeMin: debut.toISOString(), timeMax: fin.toISOString(), maxResults: '500'
+    }, interactif);
+    etat.cartes = (r.items || []).filter((e) => e.status !== 'cancelled').map(versCarte);
+    stock.ecrire('cache', etat.cartes);
+  } catch (e) {
+    if (e.message !== 'RECONNEXION') toast(e.message, 6000);
+  }
+}
+async function sauver(b) {
+  if (DEMO) {
+    const ev = construireEvenement(b);
+    const c = versCarte({ ...ev, id: b.id || 'demo' + Date.now(), extendedProperties: ev.extendedProperties });
+    etat.cartes = [...etat.cartes.filter((x) => x.id !== c.id), c].sort((a, z) => a.debut.localeCompare(z.debut));
+    return c;
+  }
+  const corps = construireEvenement(b);
+  const ev = b.id
+    ? await google_('PATCH', `${cheminAgenda()}/${encodeURIComponent(b.id)}`, corps)
+    : await google_('POST', cheminAgenda(), corps);
+  const c = versCarte(ev);
+  etat.cartes = [...etat.cartes.filter((x) => x.id !== c.id), c].sort((a, z) => a.debut.localeCompare(z.debut));
+  stock.ecrire('cache', etat.cartes);
+  return c;
+}
+async function supprimer(id) {
+  if (!DEMO) await google_('DELETE', `${cheminAgenda()}/${encodeURIComponent(id)}`);
+  etat.cartes = etat.cartes.filter((x) => x.id !== id);
+  stock.ecrire('cache', etat.cartes);
+}
+// Petite modification d'une carte existante (case cochée, astuce ajoutée…)
+async function modifierCarte(id, changer, action) {
+  const c = etat.cartes.find((x) => x.id === id);
+  if (!c) return;
+  const b = carteVersBrouillon(c);
+  changer(b);
+  if (action) trace(b, action);
+  try { await sauver(b); } catch (e) { toast(e.message, 6000); }
+  afficher();
+}
+
+// ---------- Lecture du screen ----------
+async function preparerImage(fichier) {
+  const bitmap = await createImageBitmap(fichier);
+  const max = 1600, ratio = Math.min(1, max / Math.max(bitmap.width, bitmap.height));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.round(bitmap.width * ratio);
+  canvas.height = Math.round(bitmap.height * ratio);
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  const blob = await new Promise((ok) => canvas.toBlob(ok, 'image/jpeg', 0.85));
+  const base64 = await new Promise((ok) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(',')[1]); r.readAsDataURL(blob); });
+  return { bitmap, canvas, ctx, base64, apercu: URL.createObjectURL(blob) };
+}
+async function lireCode(bitmap, canvas, ctx) {
+  try {
+    if ('BarcodeDetector' in window) {
+      const codes = await new BarcodeDetector().detect(bitmap);
+      if (codes.length) return { texte: codes[0].rawValue, format: codes[0].format };
+    }
+  } catch { /* pas grave, on essaie autrement */ }
+  try {
+    if (window.jsQR) {
+      const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
+      const r = jsQR(img.data, img.width, img.height);
+      if (r && r.data) return { texte: r.data, format: 'qr_code' };
+    }
+  } catch { /* aucun code lisible */ }
+  return null;
+}
+async function analyserAvecGemini(base64) {
+  const { geminiKey, modele } = reglages();
+  if (DEMO && !geminiKey) {
+    return { titre: 'Billet de musée', type: 'sortie', date_debut: ajouterJours(ymd(new Date()), 30), heure_debut: '10:00', date_fin: null, heure_fin: null,
+      lieu: 'Musée [Nom]', adresse: null, reference: 'MU-48213', telephone: null, qrcode: null, notes: 'Entrée côté parc', champs: { Tarif: 'Adulte' }, incertains: ['adresse'] };
+  }
+  if (!geminiKey) throw new Error('Ajoute ta clé Gemini dans les réglages pour lire les screens.');
+  const types = Object.entries(TYPES).map(([k, v]) => `${k} (${v.nom})`).join(', ');
+  const consigne = `Tu lis une capture d'écran : confirmation de rendez-vous, billet, réservation, ticket ou e-mail.
+Aujourd'hui nous sommes le ${ymd(new Date())}. Réponds UNIQUEMENT avec un objet JSON contenant ces clés :
+- titre : titre court et clair en français (ex. "Dentiste", "Concert de X", "Vol Bruxelles → Rome")
+- type : un seul parmi ${types}
+- date_debut : "AAAA-MM-JJ" ou null ; heure_debut : "HH:MM" (24 h) ou null
+- date_fin : "AAAA-MM-JJ" ou null ; heure_fin : "HH:MM" ou null
+- lieu : nom du lieu ; adresse : adresse complète
+- reference : numéro de réservation, de commande ou de dossier
+- telephone ; qrcode : texte écrit en clair sous un code-barres, sinon null
+- notes : infos pratiques courtes (porte, siège, voiture, consignes, à apporter)
+- champs : objet {nom: valeur} pour les autres infos utiles (max 6)
+- incertains : liste des clés que tu as dû deviner ou qui sont mal lisibles
+Si l'année manque, prends la prochaine date à venir. N'invente rien : mets null si l'info n'apparaît pas.`;
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modele || 'gemini-flash-latest')}:generateContent`;
+  const r = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-goog-api-key': geminiKey },
+    body: JSON.stringify({
+      contents: [{ parts: [{ text: consigne }, { inline_data: { mime_type: 'image/jpeg', data: base64 } }] }],
+      generationConfig: { responseMimeType: 'application/json' }
+    })
+  });
+  if (!r.ok) {
+    const t = await r.text();
+    if (r.status === 429) throw new Error('Limite gratuite de Gemini atteinte pour aujourd’hui. Réessaie demain ou remplis la carte à la main.');
+    if (r.status === 400 || r.status === 403) throw new Error('Gemini refuse la clé ou le modèle. Vérifie les réglages. (' + t.slice(0, 120) + ')');
+    if (r.status === 404) throw new Error('Modèle Gemini introuvable : vérifie son nom dans les réglages.');
+    throw new Error(`Gemini a répondu ${r.status}.`);
+  }
+  const j = await r.json();
+  const texte = (j.candidates?.[0]?.content?.parts || []).map((p) => p.text || '').join('').replace(/^```(json)?|```$/g, '').trim();
+  try { return JSON.parse(texte); } catch { throw new Error('La réponse de Gemini est illisible. Réessaie.'); }
+}
+async function traiterImage(fichier) {
+  etat.chargement = 'Lecture du screen…';
+  afficher();
+  try {
+    const img = await preparerImage(fichier);
+    const [code, ia] = await Promise.all([lireCode(img.bitmap, img.canvas, img.ctx), analyserAvecGemini(img.base64)]);
+    const type = TYPES[ia.type] ? ia.type : 'autre';
+    const nbInfos = ['titre', 'date_debut', 'heure_debut', 'lieu', 'adresse', 'reference', 'telephone', 'notes'].filter((k) => ia[k]).length + Object.keys(ia.champs || {}).length + (code ? 1 : 0);
+    const b = {
+      id: null, parent: null, type, titre: ia.titre || '', lieu: ia.lieu || '',
+      dateDebut: ia.date_debut || '', heureDebut: ia.heure_debut || '',
+      dateFin: ia.date_fin && ia.date_fin !== ia.date_debut ? ia.date_fin : '', heureFin: ia.heure_fin || '',
+      rappels: [...typeDe(type).rappels],
+      d: {
+        adresse: ia.adresse || '', reference: ia.reference || '', telephone: ia.telephone || '',
+        qrcode: code ? code.texte : (ia.qrcode || ''), qrformat: code ? code.format : '',
+        notes: ia.notes || '', idees: [], astuces: [], checklist: [],
+        champs: ia.champs && typeof ia.champs === 'object' ? Object.fromEntries(Object.entries(ia.champs).filter(([, v]) => v !== null && v !== '').map(([k, v]) => [k, String(v)])) : {},
+        historique: []
+      },
+      incertains: Array.isArray(ia.incertains) ? ia.incertains : []
+    };
+    if (!b.dateDebut) b.incertains.push('date_debut');
+    etat.scan = { brouillon: b, apercu: img.apercu, code, nbInfos };
+    // Cartes auxquelles ce scan pourrait se rattacher
+    const candidats = cartesCandidates(b);
+    etat.chargement = null;
+    if (candidats.length || etat.cibleScan) { etat.vue = 'rattacher'; }
+    else { etat.brouillon = b; etat.vue = 'verifier'; }
+  } catch (e) {
+    etat.chargement = null;
+    toast(e.message, 7000);
+    if (etat.cibleScan || etat.vue === 'liste') { /* on reste où on est */ }
+  }
+  afficher();
+  window.scrollTo(0, 0);
+}
+function cartesCandidates(b) {
+  const parents = etat.cartes.filter((c) => !c.parent);
+  if (!b.dateDebut) return etat.cibleScan ? parents.filter((c) => c.id === etat.cibleScan) : [];
+  return parents.filter((c) => {
+    const deb = ymd(new Date(c.debut)), fin = ymd(new Date(c.fin));
+    return (b.dateDebut >= deb && b.dateDebut <= fin && fin > deb) || c.id === etat.cibleScan;
+  });
+}
+
+// ---------- Rendu des écrans ----------
+const app = $('#app');
+function afficher() {
+  let html = '';
+  if (etat.vue === 'liste') html = vueListe();
+  else if (etat.vue === 'detail') html = vueDetail();
+  else if (etat.vue === 'rattacher') html = vueRattacher();
+  else if (etat.vue === 'verifier') html = vueVerifier();
+  else if (etat.vue === 'reglages') html = vueReglages();
+  if (etat.chargement) html += `<div class="chargement"><div class="rouage"></div>${esc(etat.chargement)}</div>`;
+  app.innerHTML = html;
+  if (etat.vue === 'detail') dessinerQR();
+}
+
+function quandTexte(c, long = false) {
+  const deb = new Date(c.debut), fin = new Date(c.fin);
+  const f = long ? fmtJourLong : fmtJour;
+  if (ymd(deb) !== ymd(fin)) {
+    const n = joursAvant(fin) - joursAvant(deb) + 1;
+    return `${fmtCourt.format(deb)} → ${fmtCourt.format(fin)}${long ? ` · ${n} jours` : ''}`;
+  }
+  return c.journee ? f.format(deb) : `${f.format(deb)} · ${hm(deb)}`;
+}
+function vueCarte(c) {
+  const T = typeDe(c.type);
+  const n = joursAvant(new Date(c.debut));
+  const passee = joursAvant(new Date(c.fin)) < 0;
+  const enfants = etat.cartes.filter((x) => x.parent === c.id).length;
+  const ajouts = enfants + c.d.idees.length + c.d.astuces.length + c.d.checklist.length;
+  const badges = [];
+  if (!passee && c.rappels.length) badges.push(`<span class="badge jaune">Rappel ${esc(nomRappel(Math.max(...c.rappels)).toLowerCase())}</span>`);
+  if (!passee) badges.push(`<span class="badge">${esc(texteDans(n))}</span>`);
+  if (c.d.qrcode) badges.push('<span class="badge">Code</span>');
+  if (ajouts) badges.push(`<span class="badge">${ajouts} ajout${ajouts > 1 ? 's' : ''}</span>`);
+  return `<button class="carte${passee ? ' passee' : ''}" style="background:${T.couleur}" data-action="ouvrir" data-id="${esc(c.id)}">
+    ${motif(c.type)}
+    <span class="haut"><span class="ico">${svg(T.icone, '#fff', 22)}</span>
+      <span style="display:flex;flex-direction:column;min-width:0"><span class="type">${esc(T.nom)}</span><span class="nom">${esc(c.titre)}</span></span></span>
+    <span class="quand">${esc(quandTexte(c))}</span>
+    ${c.lieu || c.d.adresse ? `<span class="ou">${esc(c.lieu || c.d.adresse)}</span>` : ''}
+    ${badges.length ? `<span class="badges">${badges.join('')}</span>` : ''}
+  </button>`;
+}
+function vueListe() {
+  const r = reglages();
+  const pret = DEMO || (r.clientId && r.geminiKey);
+  const parents = etat.cartes.filter((c) => !c.parent || !etat.cartes.some((p) => p.id === c.parent));
+  const typesPresents = [...new Set(parents.map((c) => c.type))];
+  const filtrees = parents.filter((c) => etat.filtre === 'tous' || c.type === etat.filtre);
+  const aVenir = filtrees.filter((c) => joursAvant(new Date(c.fin)) >= 0);
+  const passees = filtrees.filter((c) => joursAvant(new Date(c.fin)) < 0).reverse();
+  const mois = new Intl.DateTimeFormat('fr-BE', { month: 'long', year: 'numeric' }).format(new Date());
+  let corps = '';
+  if (!pret) {
+    corps = `<div class="vide"><h2>Bienvenue 👋</h2><p>Pour commencer, ouvre les réglages et colle ton identifiant Google (Client ID) et ta clé Gemini.</p>
+      <button class="bouton noir" data-action="reglages">${svg(ICO.reglages, '#fff')}Ouvrir les réglages</button></div>`;
+  } else {
+    if (etat.besoinConnexion || (!DEMO && !jetonValide())) {
+      corps += `<div class="bandeau">${svg(ICO.agenda, '#1B1B1F')}<span>Connecte Google Agenda pour voir tes cartes à jour.</span><button class="puce active" data-action="connecter">Se connecter</button></div>`;
+    }
+    if (typesPresents.length > 1) {
+      corps += `<div class="puces" role="group" aria-label="Filtrer par type">
+        <button class="puce${etat.filtre === 'tous' ? ' active' : ''}" data-action="filtre" data-type="tous">Tous</button>
+        ${typesPresents.map((t) => `<button class="puce${etat.filtre === t ? ' active' : ''}" data-action="filtre" data-type="${t}"><span class="pastille" style="background:${typeDe(t).couleur}"></span>${esc(typeDe(t).nom)}</button>`).join('')}
+      </div>`;
+    }
+    if (!aVenir.length && !passees.length) {
+      corps += `<div class="vide"><h2>Aucune carte pour l’instant</h2><p>Fais une capture d’écran d’une confirmation ou d’un billet, puis touche « Scanner un screen ». Tu peux aussi partager une image vers l’app depuis ta galerie.</p></div>`;
+    }
+    if (aVenir.length) corps += `<span class="section-titre">À venir</span><div class="liste">${aVenir.map(vueCarte).join('')}</div>`;
+    if (passees.length) {
+      const montrees = etat.voirPasses ? passees : passees.slice(0, 3);
+      corps += `<span class="section-titre">Passées</span><div class="liste">${montrees.map(vueCarte).join('')}</div>`;
+      if (passees.length > 3) corps += `<button class="pointille" data-action="voirPasses">${etat.voirPasses ? 'Voir moins' : `Voir les ${passees.length} cartes passées`}</button>`;
+    }
+  }
+  return `<div class="page">
+    <div class="entete"><div class="titres"><span class="surtitre">${esc(mois)}${DEMO ? ' · démo' : ''}</span><h1 class="grand-titre">Mes cartes</h1></div>
+      <div class="actions-entete">
+        <button class="rond" data-action="actualiser" aria-label="Actualiser">${svg(ICO.actualiser)}</button>
+        <button class="rond" data-action="reglages" aria-label="Réglages">${svg(ICO.reglages)}</button>
+      </div></div>
+    ${corps}
+  </div>
+  ${pret ? `<button class="fab" data-action="scanner">${svg(ICO.scan, '#FFE08A', 22)}Scanner un screen</button>` : ''}`;
+}
+
+function vueDetail() {
+  const c = etat.cartes.find((x) => x.id === etat.courante);
+  if (!c) { etat.vue = 'liste'; return vueListe(); }
+  const T = typeDe(c.type);
+  const parent = c.parent ? etat.cartes.find((x) => x.id === c.parent) : null;
+  const enfants = etat.cartes.filter((x) => x.parent === c.id);
+  const d = c.d;
+  const lieuTexte = c.lieu || d.adresse;
+  const n = joursAvant(new Date(c.debut));
+  const infos = [];
+  if (!c.journee) infos.push(['Heure', `${hm(new Date(c.debut))} – ${hm(new Date(c.fin))}`]);
+  if (d.reference) infos.push(['Référence', d.reference]);
+  Object.entries(d.champs).forEach(([k, v]) => infos.push([k, v]));
+  const blocs = [];
+
+  if (infos.length || lieuTexte || d.telephone || d.notes) {
+    blocs.push(`<div class="bloc">
+      ${infos.length ? `<div class="infos">${infos.map(([k, v]) => `<div class="info"><span class="k">${esc(k)}</span><span class="v">${esc(v)}</span></div>`).join('')}</div>` : ''}
+      ${lieuTexte ? `<div class="ligne-ico">${svg(ICO.lieu, T.couleur)}<div style="display:flex;flex-direction:column">${c.lieu ? `<b>${esc(c.lieu)}</b>` : ''}${d.adresse ? `<span style="color:var(--gris)">${esc(d.adresse)}</span>` : ''}</div></div>` : ''}
+      ${d.telephone ? `<div class="ligne-ico">${svg(ICO.tel, T.couleur)}<a href="tel:${esc(d.telephone.replace(/[^\d+]/g, ''))}">${esc(d.telephone)}</a></div>` : ''}
+      ${d.notes ? `<div class="ligne-ico" style="background:#FFF6D6;border-radius:14px;padding:10px 12px;color:#4A3A00">${svg(ICO.note, '#7A5A00', 18)}<span style="white-space:pre-line">${esc(d.notes)}</span></div>` : ''}
+    </div>`);
+  }
+  if (d.qrcode) {
+    blocs.push(`<div class="bloc"><div class="qr"><div id="zone-qr" data-texte="${esc(d.qrcode)}"></div>
+      <span class="code">${esc(d.qrcode.length > 80 ? d.qrcode.slice(0, 80) + '…' : d.qrcode)}</span>
+      ${d.qrformat && d.qrformat !== 'qr_code' ? `<span class="aide" style="text-align:center">Le code d’origine était un ${esc(d.qrformat)}. Garde aussi le screen au cas où.</span>` : ''}</div></div>`);
+  }
+  if (enfants.length) {
+    blocs.push(`<div class="bloc"><div class="bloc-titre">${svg(ICO.ticket, T.couleur, 18)}Réservations<span class="compte">${enfants.length}</span></div>
+      ${enfants.map((e) => { const Te = typeDe(e.type); return `<button class="sous-carte" style="background:${Te.couleur}14" data-action="ouvrir" data-id="${esc(e.id)}">
+        <span class="ico" style="background:${Te.couleur}">${svg(Te.icone, '#fff')}</span>
+        <span class="txt"><b>${esc(e.titre)}</b><small>${esc(quandTexte(e))}</small></span>${e.d.qrcode ? svg(ICO.scan, '#1B1B1F') : ''}</button>`; }).join('')}</div>`);
+  }
+  if (d.idees.length) {
+    blocs.push(`<div class="bloc"><div class="bloc-titre">${svg(ICO.etoile, '#5B3FC4', 18)}À faire<span class="compte">${d.idees.length}</span></div>
+      ${d.idees.map((x, i) => `<div class="item"><span class="pastille" style="background:#5B3FC4;margin-top:6px;width:8px;height:8px"></span><span class="txt">${esc(x)}</span><button class="suppr" data-action="retirer" data-liste="idees" data-i="${i}" aria-label="Retirer">${svg(ICO.fermer, 'currentColor', 16)}</button></div>`).join('')}</div>`);
+  }
+  if (d.astuces.length) {
+    blocs.push(`<div class="bloc jaune"><div class="bloc-titre">${svg(ICO.ampoule, '#7A5A00', 18)}Astuces</div>
+      ${d.astuces.map((x, i) => `<div class="item"><span class="txt">• ${esc(x)}</span><button class="suppr" data-action="retirer" data-liste="astuces" data-i="${i}" aria-label="Retirer">${svg(ICO.fermer, 'currentColor', 16)}</button></div>`).join('')}</div>`);
+  }
+  if (d.checklist.length) {
+    const faits = d.checklist.filter((x) => x.fait).length;
+    blocs.push(`<div class="bloc"><div class="bloc-titre">${svg(ICO.liste, '#0F7B6C', 18)}Check-list<span class="compte" style="color:#0F7B6C">${faits} / ${d.checklist.length}</span></div>
+      <div class="progres"><div style="width:${Math.round(faits / d.checklist.length * 100)}%"></div></div>
+      ${d.checklist.map((x, i) => `<div class="item"><label class="coche${x.fait ? ' fait' : ''}" style="flex:1"><input type="checkbox" data-action="cocher" data-i="${i}" ${x.fait ? 'checked' : ''} style="accent-color:#0F7B6C"><span>${esc(x.texte)}</span></label><button class="suppr" data-action="retirer" data-liste="checklist" data-i="${i}" aria-label="Retirer">${svg(ICO.fermer, 'currentColor', 16)}</button></div>`).join('')}</div>`);
+  }
+  const lienCarte = lieuTexte ? `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(d.adresse || c.lieu)}` : '';
+  blocs.push(`<div class="boutons">
+    ${lienCarte ? `<a class="bouton noir" href="${esc(lienCarte)}" target="_blank" rel="noopener">${svg(ICO.itineraire, '#fff', 18)}Itinéraire</a>` : ''}
+    ${c.lien ? `<a class="bouton" href="${esc(c.lien)}" target="_blank" rel="noopener">${svg(ICO.agenda, '#1B1B1F', 18)}Google Agenda</a>` : ''}
+  </div>`);
+  if (d.historique.length) {
+    blocs.push(`<p class="histo"><b>Historique</b><br>${d.historique.slice(-8).reverse().map((h) => `${esc(fmtCourt.format(dateLocale(String(h.date))))} · ${esc(h.action)}`).join('<br>')}</p>`);
+  }
+  blocs.push(`<button class="bouton danger" data-action="supprimer">${svg(ICO.poubelle, '#A3261E', 18)}Supprimer la carte</button>`);
+
+  return `<header class="tete" style="background:${T.couleur}">
+      ${motif(c.type, 170)}
+      <div class="ligne-boutons">
+        <button class="rond clair" data-action="${parent ? 'ouvrir' : 'liste'}" ${parent ? `data-id="${esc(parent.id)}"` : ''} aria-label="Retour">${svg(ICO.retour, '#fff', 22)}</button>
+        <button class="rond clair" data-action="modifier" aria-label="Modifier">${svg(ICO.modifier, '#fff')}</button>
+      </div>
+      <span class="type">${esc(T.nom)}${parent ? ` · ${esc(parent.titre)}` : ''}</span>
+      <h1>${esc(c.titre)}</h1>
+      <span class="quand">${esc(quandTexte(c, true))}</span>
+      ${n >= 0 ? `<div class="badges" style="margin-top:8px"><span class="badge jaune">${esc(texteDans(n))}</span>${c.rappels.map((m) => `<span class="badge">${esc(nomRappel(m))}</span>`).join('')}</div>` : ''}
+    </header>
+    <div class="page" style="padding-top:18px">${blocs.join('')}</div>
+    <div class="barre-bas">
+      <button class="principal" style="background:${T.couleur}" data-action="scanner-ici">${svg(ICO.scan, '#FFE08A')}Scanner pour compléter</button>
+      <button class="plus" data-action="ajouter" aria-label="Ajouter une note, une astuce, une tâche ou une idée">${svg(ICO.plus, '#3D2E00', 24, 2.4)}</button>
+    </div>`;
+}
+function dessinerQR() {
+  const zone = $('#zone-qr');
+  if (!zone || !window.qrcode) return;
+  try {
+    const q = qrcode(0, 'M');
+    q.addData(zone.dataset.texte);
+    q.make();
+    zone.innerHTML = q.createSvgTag({ cellSize: 6, margin: 2, scalable: true });
+    const s = zone.querySelector('svg');
+    if (s) { s.setAttribute('role', 'img'); s.setAttribute('aria-label', 'Code à présenter'); }
+  } catch { zone.textContent = 'Code trop long pour être affiché en QR.'; }
+}
+
+function vueRattacher() {
+  const s = etat.scan, b = s.brouillon;
+  const candidats = cartesCandidates(b);
+  const autres = etat.cartes.filter((c) => !c.parent && !candidats.includes(c) && joursAvant(new Date(c.fin)) >= -30);
+  const defaut = etat.cibleScan || (candidats[0] && candidats[0].id) || '';
+  const premiere = etat.cartes.find((c) => c.id === defaut);
+  return `<div class="page">
+    <div class="entete" style="justify-content:flex-start"><button class="rond" data-action="annuler" aria-label="Fermer">${svg(ICO.fermer)}</button><h1 class="titre-page">Nouveau scan</h1></div>
+    ${resumeScan(s)}
+    ${premiere && candidats.includes(premiere) && !etat.cibleScan ? `<div class="carte" style="background:${typeDe(premiere.type).couleur}">${motif(premiere.type, 120)}
+      <span class="type" style="display:flex;gap:8px;align-items:center;position:relative">${svg(ICO.etincelle, '#FFE08A', 18)}Ça tombe pendant une de tes cartes</span>
+      <span class="nom" style="position:relative">${esc(premiere.titre)} · ${esc(quandTexte(premiere))}</span></div>` : ''}
+    <form class="form" id="form-rattacher">
+      <div class="champ"><label for="r-carte">Carte concernée</label>
+        <select id="r-carte" name="carte">
+          ${[...candidats, ...autres].map((c) => `<option value="${esc(c.id)}" ${c.id === defaut ? 'selected' : ''}>${esc(c.titre)} — ${esc(quandTexte(c))}</option>`).join('')}
+        </select></div>
+      <span class="section-titre">Que faire de ce scan ?</span>
+      <label class="choix"><input type="radio" name="mode" value="enfant" checked><span><b>Ajouter à cette carte</b>Rangé dans « Réservations », avec son propre rappel</span></label>
+      <label class="choix"><input type="radio" name="mode" value="maj"><span><b>Mettre à jour une info</b>Ex. nouvel horaire, changement d’adresse</span></label>
+      <label class="choix"><input type="radio" name="mode" value="nouvelle"><span><b>Créer une nouvelle carte</b>Événement séparé, sans lien</span></label>
+      <button type="submit" class="bouton noir" style="min-height:54px">Continuer → vérifier les infos</button>
+    </form>
+  </div>`;
+}
+function resumeScan(s) {
+  if (!s) return '';
+  const nb = s.brouillon.incertains.length;
+  return `<div class="resume-scan"><img src="${esc(s.apercu)}" alt="Ton screen">
+    <div class="txt"><b>${esc(s.brouillon.titre || 'Screen lu')}</b><span>${s.nbInfos} info${s.nbInfos > 1 ? 's' : ''} trouvée${s.nbInfos > 1 ? 's' : ''}${nb ? ` · ${nb} à vérifier` : ''}</span>
+    ${s.code ? '<span class="ok">✓ Code détecté</span>' : ''}</div></div>`;
+}
+
+const LIBELLES_INCERTAINS = { titre: 'titre', date_debut: 'dateDebut', heure_debut: 'heureDebut', date_fin: 'dateFin', heure_fin: 'heureFin', lieu: 'lieu', adresse: 'adresse', reference: 'reference', telephone: 'telephone', qrcode: 'qrcode', notes: 'notes' };
+function vueVerifier() {
+  const b = etat.brouillon;
+  const inc = new Set(b.incertains.map((k) => LIBELLES_INCERTAINS[k] || k));
+  const champ = (cle, label, valeur, type = 'text', extra = '') => `<div class="champ${inc.has(cle) ? ' incertain' : ''}">
+      <label for="f-${cle}">${label}</label><input id="f-${cle}" name="${cle}" type="${type}" value="${esc(valeur)}" ${extra}>
+      ${inc.has(cle) ? '<span class="alerte">⚠ À vérifier : l’IA n’était pas sûre</span>' : ''}</div>`;
+  const parents = etat.cartes.filter((c) => !c.parent && c.id !== b.id);
+  const T = typeDe(b.type);
+  return `<div class="page">
+    <div class="entete" style="justify-content:flex-start"><button class="rond" data-action="annuler" aria-label="Fermer">${svg(ICO.fermer)}</button>
+      <h1 class="titre-page">${b.id ? 'Modifier la carte' : 'Vérifier la carte'}</h1></div>
+    ${b.id ? '' : resumeScan(etat.scan)}
+    <form class="form" id="form-verifier">
+      <div class="champ"><span class="lab">Type d’événement</span>
+        <div class="puces-wrap">${Object.entries(TYPES).map(([k, t]) => `<button type="button" class="puce puce-type${k === b.type ? ' choisie' : ''}" data-action="type" data-type="${k}" style="${k === b.type ? `background:${t.couleur};border-color:${t.couleur}` : ''}"><span class="pastille" style="background:${k === b.type ? '#fff' : t.couleur}"></span>${esc(t.nom)}</button>`).join('')}</div></div>
+
+      <div class="bloc">
+        <span class="surtitre" style="font-size:12px">Dans Google Agenda</span>
+        ${champ('titre', 'Titre', b.titre, 'text', 'required')}
+        <div class="deux">${champ('dateDebut', 'Date', b.dateDebut, 'date', 'required')}${champ('heureDebut', 'Heure', b.heureDebut, 'time')}</div>
+        <div class="deux">${champ('dateFin', 'Date de fin', b.dateFin, 'date')}${champ('heureFin', 'Heure de fin', b.heureFin, 'time')}</div>
+        <p class="aide">Sans heure, la carte couvre la journée entière. Pour un voyage, mets la date de retour en « date de fin ».</p>
+        ${champ('lieu', 'Lieu', b.lieu)}
+        <div class="champ"><span class="lab">Rappels</span><div class="puces-wrap">
+          ${RAPPELS.map((r) => `<label class="puce"><input type="checkbox" name="rappel" value="${r.m}" ${b.rappels.includes(r.m) ? 'checked' : ''}>${esc(r.t)}</label>`).join('')}
+        </div></div>
+        <div class="champ"><label for="f-parent">Fait partie de</label>
+          <select id="f-parent" name="parent"><option value="">— Aucune carte (carte principale) —</option>
+            ${parents.map((c) => `<option value="${esc(c.id)}" ${c.id === b.parent ? 'selected' : ''}>${esc(c.titre)} — ${esc(quandTexte(c))}</option>`).join('')}
+          </select></div>
+      </div>
+
+      <div class="bloc">
+        <span class="surtitre" style="font-size:12px">Infos de la carte (description)</span>
+        ${champ('adresse', 'Adresse', b.d.adresse)}
+        <div class="deux">${champ('reference', 'Référence', b.d.reference)}${champ('telephone', 'Téléphone', b.d.telephone, 'tel')}</div>
+        ${champ('qrcode', 'Code (QR ou code-barres)', b.d.qrcode)}
+        <div class="champ${inc.has('notes') ? ' incertain' : ''}"><label for="f-notes">Notes</label><textarea id="f-notes" name="notes" rows="3">${esc(b.d.notes)}</textarea></div>
+        <div class="champ"><span class="lab">Autres infos</span>
+          ${Object.entries(b.d.champs).map(([k, v], i) => `<div class="ligne-champ"><input name="ck${i}" value="${esc(k)}" aria-label="Nom de l’info"><input name="cv${i}" value="${esc(v)}" aria-label="Valeur"><button type="button" class="suppr" data-action="retirer-champ" data-i="${i}" aria-label="Retirer cette info">${svg(ICO.fermer, 'currentColor', 16)}</button></div>`).join('')}
+          <button type="button" class="pointille" data-action="ajouter-champ">+ Ajouter une info (porte, siège, tarif…)</button>
+        </div>
+      </div>
+
+      <button type="submit" class="bouton noir" style="min-height:54px;background:${T.couleur};border-color:${T.couleur}">${svg(ICO.coche, '#FFE08A', 20, 2.4)}Enregistrer dans l’agenda</button>
+      ${b.id ? '' : '<button type="button" class="bouton" data-action="scanner">Rescanner</button>'}
+    </form>
+  </div>`;
+}
+// Recopie le formulaire dans le brouillon (avant un nouveau rendu ou l'enregistrement)
+function lireFormulaire() {
+  const f = $('#form-verifier');
+  if (!f) return;
+  const b = etat.brouillon, v = (n) => (f.elements[n] ? f.elements[n].value.trim() : '');
+  b.titre = v('titre'); b.dateDebut = v('dateDebut'); b.heureDebut = v('heureDebut');
+  b.dateFin = v('dateFin'); b.heureFin = v('heureFin'); b.lieu = v('lieu'); b.parent = v('parent') || null;
+  b.rappels = [...f.querySelectorAll('input[name=rappel]:checked')].map((x) => Number(x.value));
+  b.d.adresse = v('adresse'); b.d.reference = v('reference'); b.d.telephone = v('telephone');
+  if (v('qrcode') !== b.d.qrcode) { b.d.qrcode = v('qrcode'); b.d.qrformat = ''; }
+  b.d.notes = f.elements.notes.value.trim();
+  const champs = {};
+  Object.keys(b.d.champs).forEach((_, i) => { const k = v('ck' + i); if (k) champs[k] = v('cv' + i); });
+  b.d.champs = champs;
+}
+
+function vueReglages() {
+  const r = reglages();
+  const url = location.origin;
+  return `<div class="page">
+    <div class="entete" style="justify-content:flex-start"><button class="rond" data-action="liste" aria-label="Retour">${svg(ICO.retour)}</button><h1 class="titre-page">Réglages</h1></div>
+    <form class="form" id="form-reglages">
+      <div class="bloc">
+        <div class="bloc-titre">${svg(ICO.agenda, '#2456C9', 18)}Google Agenda</div>
+        <div class="champ"><label for="g-id">Identifiant client (Client ID)</label><input id="g-id" name="clientId" value="${esc(r.clientId)}" placeholder="xxxx.apps.googleusercontent.com" autocomplete="off"></div>
+        <p class="aide">Dans Google Cloud, l’origine autorisée à indiquer est :<br><b>${esc(url)}</b></p>
+        <div class="champ"><label for="g-agenda">Agenda à utiliser</label><input id="g-agenda" name="agenda" value="${esc(r.agenda)}" placeholder="primary"></div>
+        <p class="aide">« primary » = ton agenda principal. Tu peux mettre l’identifiant d’un autre agenda.</p>
+      </div>
+      <div class="bloc">
+        <div class="bloc-titre">${svg(ICO.etincelle, '#5B3FC4', 18)}Lecture des screens (Gemini)</div>
+        <div class="champ"><label for="g-cle">Clé API Gemini</label><input id="g-cle" name="geminiKey" type="password" value="${esc(r.geminiKey)}" autocomplete="off"></div>
+        <div class="champ"><label for="g-mod">Modèle</label><input id="g-mod" name="modele" value="${esc(r.modele)}"></div>
+        <p class="aide">La clé reste uniquement sur ce téléphone. « gemini-flash-latest » suit automatiquement le dernier modèle Flash.</p>
+      </div>
+      <button type="submit" class="bouton noir" style="min-height:54px">Enregistrer les réglages</button>
+      ${r.clientId ? '<button type="button" class="bouton" data-action="connecter">Connecter / reconnecter Google</button>' : ''}
+    </form>
+  </div>`;
+}
+
+// ---------- Feuille d'ajout manuel (bouton +) ----------
+const AJOUTS = {
+  note:      { t: 'Note',             s: 'Ajoutée aux notes de la carte',      ico: ICO.note,    coul: '#7A5A00', action: 'Note ajoutée' },
+  astuce:    { t: 'Astuce',           s: 'Un conseil à garder sous la main',   ico: ICO.ampoule, coul: '#B08A00', action: 'Astuce ajoutée' },
+  checklist: { t: 'Tâche check-list', s: 'À cocher, ex. « Passeport »',        ico: ICO.liste,   coul: '#0F7B6C', action: 'Tâche ajoutée' },
+  idee:      { t: 'Idée à faire',     s: 'Une activité sans horaire précis',   ico: ICO.etoile,  coul: '#5B3FC4', action: 'Idée ajoutée' }
+};
+function ouvrirFeuille(etape = null) {
+  const f = $('#feuille');
+  if (!etape) {
+    f.innerHTML = `<div style="display:flex;flex-direction:column;gap:14px">
+      <h2 style="font-size:20px;font-weight:800">Ajouter à la carte</h2>
+      <div class="feuille-grille">${Object.entries(AJOUTS).map(([k, a]) => `<button class="feuille-choix" data-ajout="${k}">${svg(a.ico, a.coul, 22)}${esc(a.t)}<small>${esc(a.s)}</small></button>`).join('')}</div>
+      <button class="bouton" data-ajout="fermer">Annuler</button></div>`;
+  } else {
+    const a = AJOUTS[etape];
+    f.innerHTML = `<form method="dialog" id="form-ajout" style="display:flex;flex-direction:column;gap:14px">
+      <h2 style="font-size:20px;font-weight:800;display:flex;gap:10px;align-items:center">${svg(a.ico, a.coul, 22)}${esc(a.t)}</h2>
+      <div class="champ"><label for="a-texte">${etape === 'checklist' ? 'Une tâche par ligne' : 'Texte'}</label>
+        <textarea id="a-texte" name="texte" rows="4" required></textarea></div>
+      <div class="boutons"><button type="button" class="bouton" data-ajout="fermer">Annuler</button><button type="submit" class="bouton noir" data-type="${etape}">Ajouter</button></div></form>`;
+    setTimeout(() => { const t = $('#a-texte'); if (t) t.focus(); }, 50);
+  }
+  if (!f.open) f.showModal();
+}
+$('#feuille').addEventListener('click', (e) => {
+  const f = $('#feuille');
+  if (e.target === f) { f.close(); return; }
+  const btn = e.target.closest('[data-ajout]');
+  if (!btn) return;
+  if (btn.dataset.ajout === 'fermer') f.close(); else ouvrirFeuille(btn.dataset.ajout);
+});
+$('#feuille').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const form = e.target, type = form.querySelector('[data-type]').dataset.type;
+  const texte = form.elements.texte.value.trim();
+  $('#feuille').close();
+  if (!texte) return;
+  const lignes = texte.split('\n').map((x) => x.trim()).filter(Boolean);
+  await modifierCarte(etat.courante, (b) => {
+    if (type === 'note') b.d.notes = b.d.notes ? `${b.d.notes}\n${texte}` : texte;
+    if (type === 'astuce') b.d.astuces.push(...lignes);
+    if (type === 'idee') b.d.idees.push(...lignes);
+    if (type === 'checklist') b.d.checklist.push(...lignes.map((t) => ({ texte: t, fait: false })));
+  }, AJOUTS[type].action);
+  toast('Ajouté ✓');
+});
+
+// ---------- Actions ----------
+function lancerScan(cible = null) {
+  etat.cibleScan = cible;
+  const input = $('#fichier');
+  input.value = '';
+  input.click();
+}
+$('#fichier').addEventListener('change', (e) => { const f = e.target.files[0]; if (f) traiterImage(f); });
+
+app.addEventListener('click', async (e) => {
+  const el = e.target.closest('[data-action]');
+  if (!el) return;
+  const a = el.dataset.action;
+  if (a === 'cocher') return; // géré par "change"
+  if (a === 'ouvrir') { etat.courante = el.dataset.id; etat.vue = 'detail'; afficher(); window.scrollTo(0, 0); }
+  else if (a === 'liste') { etat.vue = 'liste'; afficher(); }
+  else if (a === 'reglages') { etat.vue = 'reglages'; afficher(); }
+  else if (a === 'filtre') { etat.filtre = el.dataset.type; afficher(); }
+  else if (a === 'voirPasses') { etat.voirPasses = !etat.voirPasses; afficher(); }
+  else if (a === 'scanner') { lancerScan(null); }
+  else if (a === 'scanner-ici') { lancerScan(etat.courante); }
+  else if (a === 'ajouter') { ouvrirFeuille(); }
+  else if (a === 'actualiser') { etat.chargement = 'Mise à jour…'; afficher(); await charger(true); etat.chargement = null; afficher(); }
+  else if (a === 'connecter') {
+    try { await connecterGoogle(); etat.chargement = 'Chargement de tes cartes…'; afficher(); await charger(true); toast('Google Agenda connecté ✓'); }
+    catch (err) { toast(err.message, 6000); }
+    etat.chargement = null; afficher();
+  }
+  else if (a === 'annuler') { etat.vue = etat.cibleScan ? 'detail' : (etat.brouillon && etat.brouillon.id ? 'detail' : 'liste'); etat.brouillon = null; etat.scan = null; etat.cibleScan = null; afficher(); }
+  else if (a === 'modifier') { etat.brouillon = carteVersBrouillon(etat.cartes.find((x) => x.id === etat.courante)); etat.scan = null; etat.vue = 'verifier'; afficher(); window.scrollTo(0, 0); }
+  else if (a === 'type') { lireFormulaire(); const b = etat.brouillon; const ancien = typeDe(b.type).rappels.join(); b.type = el.dataset.type; if (b.rappels.join() === ancien && !b.id) b.rappels = [...typeDe(b.type).rappels]; afficher(); }
+  else if (a === 'ajouter-champ') { lireFormulaire(); let k = 'Info', n = 1; while (k in etat.brouillon.d.champs) k = 'Info ' + (++n); etat.brouillon.d.champs[k] = ''; afficher(); }
+  else if (a === 'retirer-champ') { lireFormulaire(); const cles = Object.keys(etat.brouillon.d.champs); delete etat.brouillon.d.champs[cles[Number(el.dataset.i)]]; afficher(); }
+  else if (a === 'retirer') {
+    const liste = el.dataset.liste, i = Number(el.dataset.i);
+    await modifierCarte(etat.courante, (b) => { b.d[liste].splice(i, 1); }, null);
+  }
+  else if (a === 'supprimer') {
+    const c = etat.cartes.find((x) => x.id === etat.courante);
+    const enfants = etat.cartes.filter((x) => x.parent === c.id);
+    if (!confirm(`Supprimer « ${c.titre} » de ton agenda ? Cette action est définitive.`)) return;
+    const avecEnfants = enfants.length && confirm(`Supprimer aussi les ${enfants.length} réservation(s) liée(s) ?`);
+    etat.chargement = 'Suppression…'; afficher();
+    try {
+      if (avecEnfants) for (const x of enfants) await supprimer(x.id);
+      await supprimer(c.id);
+      etat.vue = c.parent ? 'detail' : 'liste'; etat.courante = c.parent; toast('Carte supprimée');
+    } catch (err) { toast(err.message, 6000); }
+    etat.chargement = null; afficher();
+  }
+});
+app.addEventListener('change', (e) => {
+  const el = e.target;
+  if (el.dataset.action === 'cocher') {
+    const i = Number(el.dataset.i);
+    modifierCarte(etat.courante, (b) => { b.d.checklist[i].fait = el.checked; }, null);
+  }
+});
+app.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const f = e.target;
+  if (f.id === 'form-reglages') {
+    const r = reglages();
+    ['clientId', 'agenda', 'geminiKey', 'modele'].forEach((k) => { r[k] = f.elements[k].value.trim(); });
+    if (!r.agenda) r.agenda = 'primary';
+    if (!r.modele) r.modele = 'gemini-flash-latest';
+    stock.ecrire('reglages', r);
+    toast('Réglages enregistrés ✓');
+    etat.vue = 'liste'; afficher();
+  }
+  else if (f.id === 'form-rattacher') {
+    const carte = etat.cartes.find((c) => c.id === f.elements.carte.value);
+    const mode = f.elements.mode.value;
+    const scan = etat.scan.brouillon;
+    if (mode === 'nouvelle' || !carte) { etat.brouillon = scan; }
+    else if (mode === 'enfant') { scan.parent = carte.id; etat.brouillon = scan; }
+    else {
+      // Mise à jour : on garde la carte et on remplace par les infos nouvelles trouvées
+      const b = carteVersBrouillon(carte);
+      ['titre', 'lieu', 'dateDebut', 'heureDebut', 'dateFin', 'heureFin'].forEach((k) => { if (scan[k] && k !== 'titre') b[k] = scan[k]; });
+      ['adresse', 'reference', 'telephone', 'qrcode', 'qrformat'].forEach((k) => { if (scan.d[k]) b.d[k] = scan.d[k]; });
+      if (scan.d.notes && !b.d.notes.includes(scan.d.notes)) b.d.notes = b.d.notes ? `${b.d.notes}\n${scan.d.notes}` : scan.d.notes;
+      Object.assign(b.d.champs, scan.d.champs);
+      b.incertains = scan.incertains;
+      b.majParScan = true;
+      etat.brouillon = b;
+    }
+    etat.vue = 'verifier'; afficher(); window.scrollTo(0, 0);
+  }
+  else if (f.id === 'form-verifier') {
+    lireFormulaire();
+    const b = etat.brouillon;
+    if (!b.titre || !b.dateDebut) { toast('Il faut au moins un titre et une date.'); return; }
+    trace(b, b.id ? (b.majParScan ? 'Mis à jour par scan' : 'Modifiée') : (etat.scan ? 'Créée par scan' : 'Créée'));
+    etat.chargement = 'Enregistrement dans Google Agenda…'; afficher();
+    try {
+      const c = await sauver(b);
+      etat.courante = c.id; etat.vue = 'detail'; etat.brouillon = null; etat.scan = null; etat.cibleScan = null;
+      toast('Enregistré dans ton agenda ✓');
+    } catch (err) { toast(err.message, 7000); }
+    etat.chargement = null; afficher(); window.scrollTo(0, 0);
+  }
+});
+window.addEventListener('popstate', () => { if (etat.vue !== 'liste') { etat.vue = 'liste'; afficher(); } });
+
+// ---------- Données de démonstration (adresse ?demo) ----------
+function donneesDemo() {
+  const j = (n) => ajouterJours(ymd(new Date()), n);
+  const ev = (o) => versCarte({ ...construireEvenement({ rappels: [1440, 60], dateFin: '', heureFin: '', lieu: '', parent: null, ...o, d: { adresse: '', reference: '', telephone: '', qrcode: '', qrformat: '', notes: '', idees: [], astuces: [], checklist: [], champs: {}, historique: [{ date: j(-2), action: 'Créée par scan' }], ...o.d } }), id: o.id, htmlLink: 'https://calendar.google.com' });
+  return [
+    ev({ id: 'd1', type: 'sante', titre: 'Dentiste', dateDebut: j(4), heureDebut: '14:30', heureFin: '15:00', lieu: 'Cabinet dentaire', d: { adresse: '[Rue et numéro], [Ville]', notes: 'Apporter la carte d’identité.' } }),
+    ev({ id: 'd2', type: 'sortie', titre: 'Soirée jazz', dateDebut: j(22), heureDebut: '20:00', heureFin: '23:00', lieu: '[Nom de la salle]', d: { qrcode: 'TICKET-2027-AB12CD', champs: { Portes: '19:00', Bloc: 'B' } } }),
+    ev({ id: 'd3', type: 'voyage', titre: 'Vacances', dateDebut: j(40), dateFin: j(47), heureDebut: '', rappels: [10080, 1440], d: { idees: ['Coucher de soleil au point de vue'], astuces: ['Acheter la carte de transport à l’aéroport'], checklist: [{ texte: 'Passeport', fait: true }, { texte: 'Adaptateur prise', fait: false }, { texte: 'Crème solaire', fait: false }] } }),
+    ev({ id: 'd4', type: 'voyage', parent: 'd3', titre: 'Vol aller', dateDebut: j(40), heureDebut: '07:40', heureFin: '10:05', d: { qrcode: 'M1DUPONT/PIERRE EABC123', reference: 'ABC123' } }),
+    ev({ id: 'd5', type: 'repas', titre: 'Resto entre amis', dateDebut: j(-6), heureDebut: '19:30', lieu: '[Restaurant]' })
+  ].sort((a, z) => a.debut.localeCompare(z.debut));
+}
+
+// ---------- Démarrage ----------
+async function demarrer() {
+  if ('serviceWorker' in navigator && !DEMO) navigator.serviceWorker.register('sw.js').catch(() => {});
+  afficher();
+  // Image reçue via le menu "Partager"
+  if (new URLSearchParams(location.search).has('partage')) {
+    history.replaceState(null, '', location.pathname);
+    try {
+      const c = await caches.open('partage');
+      const cle = new URL('./image-partagee', location.href).href;
+      const r = await c.match(cle);
+      if (r) { await c.delete(cle); traiterImage(await r.blob()); }
+    } catch { toast('Impossible de lire l’image partagée.'); }
+  }
+  await charger(false);
+  afficher();
+}
+window.addEventListener('load', demarrer);

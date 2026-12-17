@@ -1,0 +1,50 @@
+// Service worker : fait marcher l'app hors ligne et reçoit les images partagées.
+const CACHE = 'agenda-cartes-v1';
+const FICHIERS = [
+  './', './index.html', './style.css', './app.js', './manifest.webmanifest',
+  './lib/js-yaml.min.js', './lib/qrcode.js', './lib/jsQR.js',
+  './icons/icon-192.png', './icons/icon-512.png'
+];
+
+self.addEventListener('install', (e) => {
+  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FICHIERS)).then(() => self.skipWaiting()));
+});
+
+self.addEventListener('activate', (e) => {
+  e.waitUntil(
+    caches.keys()
+      .then((cles) => Promise.all(cles.filter((k) => k !== CACHE && k !== 'partage').map((k) => caches.delete(k))))
+      .then(() => self.clients.claim())
+  );
+});
+
+self.addEventListener('fetch', (e) => {
+  const url = new URL(e.request.url);
+
+  // Image partagée depuis la galerie (menu "Partager" d'Android)
+  if (e.request.method === 'POST' && url.pathname.endsWith('/partage')) {
+    e.respondWith((async () => {
+      const form = await e.request.formData();
+      const fichier = form.get('image');
+      if (fichier) {
+        const c = await caches.open('partage');
+        await c.put(new URL('./image-partagee', self.registration.scope).href, new Response(fichier));
+      }
+      return Response.redirect(new URL('./?partage=1', self.registration.scope).href, 303);
+    })());
+    return;
+  }
+
+  // Fichiers de l'app : on répond vite avec le cache, et on met à jour en arrière-plan
+  if (e.request.method === 'GET' && url.origin === self.location.origin) {
+    e.respondWith((async () => {
+      const c = await caches.open(CACHE);
+      const enCache = await c.match(e.request, { ignoreSearch: true });
+      const reseau = fetch(e.request).then((r) => {
+        if (r.ok) c.put(e.request, r.clone());
+        return r;
+      }).catch(() => enCache);
+      return enCache || reseau;
+    })());
+  }
+});
