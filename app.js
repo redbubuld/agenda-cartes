@@ -1299,6 +1299,8 @@ async function ouvrirPiece(p) {
       o.remove();
     });
     document.body.appendChild(o);
+    document.body.classList.add('superpose');
+    o.addEventListener('click', () => { if (!document.body.contains(o)) document.body.classList.remove('superpose'); });
   } catch {
     etat.chargement = null; afficher();
     ouvrirDrive();
@@ -1310,11 +1312,13 @@ async function ouvrirQRPleinEcran(texte, titre) {
   o.className = 'qr-plein';
   o.innerHTML = `<b>${esc(titre)}</b><div class="zone-qr-grand" data-texte="${esc(texte)}"></div><span class="code">${esc(texte.length > 80 ? texte.slice(0, 80) + '…' : texte)}</span><button class="bouton noir">Fermer</button>`;
   document.body.appendChild(o);
+  document.body.classList.add('superpose');
   dessinerQR(o.querySelector('.zone-qr-grand'));
   try { if ('wakeLock' in navigator) verrouEcran = await navigator.wakeLock.request('screen'); } catch { /* pas grave */ }
   try { if (document.documentElement.requestFullscreen) await document.documentElement.requestFullscreen(); } catch { /* pas grave */ }
   o.addEventListener('click', async () => {
     o.remove();
+    document.body.classList.remove('superpose');
     try { if (verrouEcran) await verrouEcran.release(); } catch {}
     verrouEcran = null;
     try { if (document.fullscreenElement) await document.exitFullscreen(); } catch {}
@@ -2510,7 +2514,13 @@ function blocInstallation(compact) {
 
 // ---------- Démarrage ----------
 async function demarrer() {
-  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+  if ('serviceWorker' in navigator) {
+    // Quand une nouvelle version est installée, on recharge une seule fois tout seul
+    const avaitUnSw = !!navigator.serviceWorker.controller;
+    let recharge = false;
+    navigator.serviceWorker.addEventListener('controllerchange', () => { if (avaitUnSw && !recharge) { recharge = true; location.reload(); } });
+    navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then((r) => r.update()).catch(() => {});
+  }
   afficher();
   // Image reçue via le menu "Partager"
   if (new URLSearchParams(location.search).has('partage')) {

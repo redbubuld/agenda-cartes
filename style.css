@@ -363,3 +363,5 @@ dialog#feuille::backdrop { background: rgba(20,20,25,.45); }
 .pile { position: relative; z-index: 0; isolation: isolate; }
 .qr-plein, .visionneuse { z-index: 300; }
 .fab, .barre-bas { z-index: 20; }
+/* Sous le QR plein écran ou la visionneuse, la page est masquée : rien ne peut passer devant */
+body.superpose #app, body.superpose .fab, body.superpose .barre-bas { visibility: hidden; }
