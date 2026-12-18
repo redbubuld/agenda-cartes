@@ -41,6 +41,8 @@ const ICO = {
   poubelle: 'M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3',
   etincelle: 'M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z',
   tel: 'M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2z',
+  partager: 'M18 8a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM6 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM18 22a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM8.6 13.5l6.8 4M15.4 6.5l-6.8 4',
+  chercher: 'M11 19a8 8 0 1 0 0-16 8 8 0 0 0 0 16zM21 21l-4.3-4.3',
   lien: 'M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1'
 };
 function svg(d, couleur = 'currentColor', taille = 20, epaisseur = 2) {
@@ -117,9 +119,21 @@ const etat = {
   chargement: null,        // texte affiché pendant une attente
   voirPasses: false,
   edition: false,          // mode édition d'une carte
+  recherche: '',           // texte de recherche dans la liste
+  file: [],                // screens en attente (scan de plusieurs fichiers)
+  fileTotal: 0,
   besoinConnexion: false
 };
-const reglages = () => stock.lire('reglages', { clientId: '', geminiKey: '', modele: 'gemini-flash-latest', agenda: 'primary' });
+const MODELE_DEFAUT = 'gemini-3.5-flash-lite';
+const reglages = () => ({ clientId: '', geminiKey: '', modele: MODELE_DEFAUT, agenda: 'primary', theme: 'auto', ...stock.lire('reglages', {}) });
+function appliquerTheme() {
+  const t = reglages().theme;
+  if (t === 'auto') delete document.documentElement.dataset.theme; else document.documentElement.dataset.theme = t;
+  const sombre = t === 'sombre' || (t === 'auto' && matchMedia('(prefers-color-scheme: dark)').matches);
+  const m = document.querySelector('meta[name=theme-color]'); if (m) m.content = sombre ? '#141416' : '#F4F1EC';
+}
+appliquerTheme();
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change', appliquerTheme);
 const DEMO = new URLSearchParams(location.search).has('demo');
 
 // ---------- Google Agenda ----------
@@ -332,16 +346,20 @@ async function modifierCarte(id, changer, action) {
 
 // ---------- Lecture du screen ----------
 async function preparerImage(fichier) {
+  const enBase64 = (blob) => new Promise((ok) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(',')[1]); r.readAsDataURL(blob); });
+  if (fichier.type === 'application/pdf') {
+    if (fichier.size > 15 * 1024 * 1024) throw new Error('Ce PDF est trop lourd (plus de 15 Mo).');
+    return { pdf: true, mime: 'application/pdf', base64: await enBase64(fichier), apercu: '' };
+  }
   const bitmap = await createImageBitmap(fichier);
-  const max = 1600, ratio = Math.min(1, max / Math.max(bitmap.width, bitmap.height));
+  const max = 1280, ratio = Math.min(1, max / Math.max(bitmap.width, bitmap.height));
   const canvas = document.createElement('canvas');
   canvas.width = Math.round(bitmap.width * ratio);
   canvas.height = Math.round(bitmap.height * ratio);
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
   ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-  const blob = await new Promise((ok) => canvas.toBlob(ok, 'image/jpeg', 0.85));
-  const base64 = await new Promise((ok) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(',')[1]); r.readAsDataURL(blob); });
-  return { bitmap, canvas, ctx, base64, apercu: URL.createObjectURL(blob) };
+  const blob = await new Promise((ok) => canvas.toBlob(ok, 'image/jpeg', 0.82));
+  return { bitmap, canvas, ctx, mime: 'image/jpeg', base64: await enBase64(blob), apercu: URL.createObjectURL(blob) };
 }
 async function lireCode(bitmap, canvas, ctx) {
   try {
@@ -359,7 +377,7 @@ async function lireCode(bitmap, canvas, ctx) {
   } catch { /* aucun code lisible */ }
   return null;
 }
-async function analyserAvecGemini(base64) {
+async function analyserAvecGemini(base64, mime = 'image/jpeg') {
   const { geminiKey, modele } = reglages();
   if (DEMO && !geminiKey) {
     return { titre: 'Billet de musée', type: 'sortie', date_debut: ajouterJours(ymd(new Date()), 30), heure_debut: '10:00', date_fin: null, heure_fin: null,
@@ -380,15 +398,20 @@ Aujourd'hui nous sommes le ${ymd(new Date())}. Réponds UNIQUEMENT avec un objet
 - champs : objet {nom: valeur} pour les autres infos utiles (max 6)
 - incertains : liste des clés que tu as dû deviner ou qui sont mal lisibles
 Si l'année manque, prends la prochaine date à venir. N'invente rien : mets null si l'info n'apparaît pas.`;
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modele || 'gemini-flash-latest')}:generateContent`;
-  const r = await fetch(url, {
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modele || MODELE_DEFAUT)}:generateContent`;
+  const appel = (rapide) => fetch(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'x-goog-api-key': geminiKey },
     body: JSON.stringify({
-      contents: [{ parts: [{ text: consigne }, { inline_data: { mime_type: 'image/jpeg', data: base64 } }] }],
-      generationConfig: { responseMimeType: 'application/json' }
+      contents: [{ parts: [{ text: consigne }, { inline_data: { mime_type: mime, data: base64 } }] }],
+      generationConfig: rapide
+        ? { responseMimeType: 'application/json', thinkingConfig: { thinkingLevel: 'low' } }
+        : { responseMimeType: 'application/json' }
     })
   });
+  // On demande une réflexion courte (beaucoup plus rapide). Si le modèle ne connaît pas ce réglage, on réessaie sans.
+  let r = await appel(true);
+  if (r.status === 400) { const t = await r.clone().text(); if (/think/i.test(t)) r = await appel(false); }
   if (!r.ok) {
     const t = await r.text();
     if (r.status === 429) throw new Error('Limite gratuite de Gemini atteinte pour aujourd’hui. Réessaie demain ou remplis la carte à la main.');
@@ -401,11 +424,12 @@ Si l'année manque, prends la prochaine date à venir. N'invente rien : mets nul
   try { return JSON.parse(texte); } catch { throw new Error('La réponse de Gemini est illisible. Réessaie.'); }
 }
 async function traiterImage(fichier) {
-  etat.chargement = 'Lecture du screen…';
+  const n = etat.fileTotal - etat.file.length;
+  etat.chargement = etat.fileTotal > 1 ? `Lecture du screen ${n} / ${etat.fileTotal}…` : 'Lecture du screen…';
   afficher();
   try {
     const img = await preparerImage(fichier);
-    const [code, ia] = await Promise.all([lireCode(img.bitmap, img.canvas, img.ctx), analyserAvecGemini(img.base64)]);
+    const [code, ia] = await Promise.all([img.pdf ? null : lireCode(img.bitmap, img.canvas, img.ctx), analyserAvecGemini(img.base64, img.mime)]);
     const type = TYPES[ia.type] ? ia.type : 'autre';
     const nbInfos = ['titre', 'date_debut', 'heure_debut', 'lieu', 'adresse', 'reference', 'telephone', 'notes'].filter((k) => ia[k]).length + Object.keys(ia.champs || {}).length + (code ? 1 : 0);
     const b = {
@@ -423,7 +447,7 @@ async function traiterImage(fichier) {
       incertains: Array.isArray(ia.incertains) ? ia.incertains : []
     };
     if (!b.dateDebut) b.incertains.push('date_debut');
-    etat.scan = { brouillon: b, apercu: img.apercu, code, nbInfos };
+    etat.scan = { brouillon: b, apercu: img.apercu, pdf: !!img.pdf, code, nbInfos, rang: etat.fileTotal > 1 ? `${n} / ${etat.fileTotal}` : '' };
     // Cartes auxquelles ce scan pourrait se rattacher
     const candidats = cartesCandidates(b);
     etat.chargement = null;
@@ -432,10 +456,17 @@ async function traiterImage(fichier) {
   } catch (e) {
     etat.chargement = null;
     toast(e.message, 7000);
-    if (etat.cibleScan || etat.vue === 'liste') { /* on reste où on est */ }
+    if (etat.file.length) { afficher(); return suivantDansFile(); }
   }
   afficher();
   window.scrollTo(0, 0);
+}
+// Passe au screen suivant quand on en a choisi plusieurs
+function suivantDansFile() {
+  const f = etat.file.shift();
+  if (f) { traiterImage(f); return true; }
+  etat.fileTotal = 0;
+  return false;
 }
 function cartesCandidates(b) {
   const parents = etat.cartes.filter((c) => !c.parent);
@@ -457,7 +488,7 @@ function afficher() {
   else if (etat.vue === 'reglages') html = vueReglages();
   if (etat.chargement) html += `<div class="chargement"><div class="rouage"></div>${esc(etat.chargement)}</div>`;
   app.innerHTML = html;
-  if (etat.vue === 'detail') dessinerQR();
+  if (etat.vue === 'detail') { dessinerQR(); activerGlisser(); }
 }
 
 function quandTexte(c, long = false) {
@@ -494,7 +525,10 @@ function vueListe() {
   const pret = DEMO || (r.clientId && r.geminiKey);
   const parents = etat.cartes.filter((c) => !c.parent || !etat.cartes.some((p) => p.id === c.parent));
   const typesPresents = [...new Set(parents.map((c) => c.type))];
-  const filtrees = parents.filter((c) => etat.filtre === 'tous' || c.type === etat.filtre);
+  const q = etat.recherche.trim().toLowerCase();
+  const correspond = (c) => !q || [c.titre, c.lieu, c.d.adresse, c.d.reference, c.d.notes, ...Object.values(c.d.champs), ...etat.cartes.filter((e) => e.parent === c.id).map((e) => e.titre)]
+    .some((v) => String(v || '').toLowerCase().includes(q));
+  const filtrees = parents.filter((c) => (etat.filtre === 'tous' || c.type === etat.filtre) && correspond(c));
   const aVenir = filtrees.filter((c) => joursAvant(new Date(c.fin)) >= 0);
   const passees = filtrees.filter((c) => joursAvant(new Date(c.fin)) < 0).reverse();
   const mois = new Intl.DateTimeFormat('fr-BE', { month: 'long', year: 'numeric' }).format(new Date());
@@ -504,16 +538,21 @@ function vueListe() {
       <button class="bouton noir" data-action="reglages">${svg(ICO.reglages, '#fff')}Ouvrir les réglages</button></div>`;
   } else {
     if (etat.besoinConnexion || (!DEMO && !jetonValide())) {
-      corps += `<div class="bandeau">${svg(ICO.agenda, '#1B1B1F')}<span>Connecte Google Agenda pour voir tes cartes à jour.</span><button class="puce active" data-action="connecter">Se connecter</button></div>`;
+      corps += `<div class="bandeau">${svg(ICO.agenda, 'currentColor')}<span>Connecte Google Agenda pour voir tes cartes à jour.</span><button class="puce active" data-action="connecter">Se connecter</button></div>`;
     }
     corps += blocInstallation(true);
+    if (parents.length > 2) {
+      corps += `<label class="recherche">${svg(ICO.chercher, 'currentColor', 18)}<span class="visuellement-cache">Rechercher</span><input id="recherche" type="search" placeholder="Rechercher (nom, lieu, référence…)" value="${esc(etat.recherche)}" enterkeyhint="search"></label>`;
+    }
     if (typesPresents.length > 1) {
       corps += `<div class="puces" role="group" aria-label="Filtrer par type">
         <button class="puce${etat.filtre === 'tous' ? ' active' : ''}" data-action="filtre" data-type="tous">Tous</button>
         ${typesPresents.map((t) => `<button class="puce${etat.filtre === t ? ' active' : ''}" data-action="filtre" data-type="${t}"><span class="pastille" style="background:${typeDe(t).couleur}"></span>${esc(typeDe(t).nom)}</button>`).join('')}
       </div>`;
     }
-    if (!aVenir.length && !passees.length) {
+    if (!aVenir.length && !passees.length && q) {
+      corps += `<div class="vide"><p>Aucune carte ne contient « ${esc(etat.recherche)} ».</p></div>`;
+    } else if (!aVenir.length && !passees.length) {
       corps += `<div class="vide"><h2>Aucune carte pour l’instant</h2><p>Fais une capture d’écran d’une confirmation ou d’un billet, puis touche « Scanner un screen ». Tu peux aussi partager une image vers l’app depuis ta galerie.</p></div>`;
     }
     if (aVenir.length) corps += `<span class="section-titre">À venir</span><div class="liste">${aVenir.map(vueCarte).join('')}</div>`;
@@ -529,7 +568,7 @@ function vueListe() {
         <button class="rond" data-action="actualiser" aria-label="Actualiser">${svg(ICO.actualiser)}</button>
         <button class="rond" data-action="reglages" aria-label="Réglages">${svg(ICO.reglages)}</button>
       </div></div>
-    ${corps}
+    <div id="resultats-wrap">${corps}</div>
   </div>
   ${pret ? `<button class="fab" data-action="scanner">${svg(ICO.scan, '#FFE08A', 22)}Scanner un screen</button>` : ''}`;
 }
@@ -554,11 +593,12 @@ function vueDetail() {
       ${infos.length ? `<div class="infos">${infos.map(([k, v]) => `<div class="info"><span class="k">${esc(k)}</span><span class="v">${esc(v)}</span></div>`).join('')}</div>` : ''}
       ${lieuTexte ? `<div class="ligne-ico">${svg(ICO.lieu, T.couleur)}<div style="display:flex;flex-direction:column">${c.lieu ? `<b>${esc(c.lieu)}</b>` : ''}${d.adresse ? `<span style="color:var(--gris)">${esc(d.adresse)}</span>` : ''}</div></div>` : ''}
       ${d.telephone ? `<div class="ligne-ico">${svg(ICO.tel, T.couleur)}<a href="tel:${esc(d.telephone.replace(/[^\d+]/g, ''))}">${esc(d.telephone)}</a></div>` : ''}
-      ${d.notes ? `<div class="ligne-ico" style="background:#FFF6D6;border-radius:14px;padding:10px 12px;color:#4A3A00">${svg(ICO.note, '#7A5A00', 18)}<span style="white-space:pre-line">${esc(d.notes)}</span></div>` : ''}
+      ${d.notes ? `<div class="ligne-ico note-bloc">${svg(ICO.note, 'currentColor', 18)}<span style="white-space:pre-line">${esc(d.notes)}</span></div>` : ''}
     </div>`);
   }
   if (d.qrcode) {
-    blocs.push(`<div class="bloc"><div class="qr"><div id="zone-qr" data-texte="${esc(d.qrcode)}"></div>
+    blocs.push(`<div class="bloc"><div class="qr"><button class="zone-qr" id="zone-qr" data-action="qr-plein" data-texte="${esc(d.qrcode)}" aria-label="Afficher le code en plein écran"></button>
+      <span class="aide">Touche le code pour l’afficher en grand</span>
       <span class="code">${esc(d.qrcode.length > 80 ? d.qrcode.slice(0, 80) + '…' : d.qrcode)}</span>
       ${d.qrformat && d.qrformat !== 'qr_code' ? `<span class="aide" style="text-align:center">Le code d’origine était un ${esc(d.qrformat)}. Garde aussi le screen au cas où.</span>` : ''}</div></div>`);
   }
@@ -566,26 +606,28 @@ function vueDetail() {
     blocs.push(`<div class="bloc"><div class="bloc-titre">${svg(ICO.ticket, T.couleur, 18)}Réservations<span class="compte">${enfants.length}</span></div>
       ${enfants.map((e) => { const Te = typeDe(e.type); return `<button class="sous-carte" style="background:${Te.couleur}14" data-action="ouvrir" data-id="${esc(e.id)}">
         <span class="ico" style="background:${Te.couleur}">${svg(Te.icone, '#fff')}</span>
-        <span class="txt"><b>${esc(e.titre)}</b><small>${esc(quandTexte(e))}</small></span>${e.d.qrcode ? svg(ICO.scan, '#1B1B1F') : ''}</button>`; }).join('')}</div>`);
+        <span class="txt"><b>${esc(e.titre)}</b><small>${esc(quandTexte(e))}</small></span>${e.d.qrcode ? svg(ICO.scan, 'currentColor') : ''}</button>`; }).join('')}</div>`);
   }
   if (d.idees.length) {
     blocs.push(`<div class="bloc"><div class="bloc-titre">${svg(ICO.etoile, '#5B3FC4', 18)}À faire<span class="compte">${d.idees.length}</span></div>
       ${d.idees.map((x, i) => `<div class="item"><span class="pastille" style="background:#5B3FC4;margin-top:6px;width:8px;height:8px"></span><span class="txt">${esc(x)}</span>${boutonRetirer('idees', i)}</div>`).join('')}</div>`);
   }
   if (d.astuces.length) {
-    blocs.push(`<div class="bloc jaune"><div class="bloc-titre">${svg(ICO.ampoule, '#7A5A00', 18)}Astuces</div>
+    blocs.push(`<div class="bloc jaune"><div class="bloc-titre">${svg(ICO.ampoule, 'currentColor', 18)}Astuces</div>
       ${d.astuces.map((x, i) => `<div class="item"><span class="txt">• ${esc(x)}</span>${boutonRetirer('astuces', i)}</div>`).join('')}</div>`);
   }
   if (d.checklist.length) {
     const faits = d.checklist.filter((x) => x.fait).length;
     blocs.push(`<div class="bloc"><div class="bloc-titre">${svg(ICO.liste, '#0F7B6C', 18)}Check-list<span class="compte" style="color:#0F7B6C">${faits} / ${d.checklist.length}</span></div>
       <div class="progres"><div style="width:${Math.round(faits / d.checklist.length * 100)}%"></div></div>
-      ${d.checklist.map((x, i) => `<div class="item"><label class="coche${x.fait ? ' fait' : ''}" style="flex:1"><input type="checkbox" data-action="cocher" data-i="${i}" ${x.fait ? 'checked' : ''} style="accent-color:#0F7B6C"><span>${esc(x.texte)}</span></label>${boutonRetirer('checklist', i)}</div>`).join('')}</div>`);
+      <div id="liste-coches">${d.checklist.map((x, i) => `<div class="item" data-i="${i}">${etat.edition ? `<span class="poignee" aria-hidden="true">⠿</span>` : ''}<label class="coche${x.fait ? ' fait' : ''}" style="flex:1"><input type="checkbox" data-action="cocher" data-i="${i}" ${x.fait ? 'checked' : ''} style="accent-color:#0F7B6C"><span>${esc(x.texte)}</span></label>${boutonRetirer('checklist', i)}</div>`).join('')}</div>
+      ${etat.edition && d.checklist.length > 1 ? '<span class="aide">Maintiens ⠿ et fais glisser pour changer l’ordre.</span>' : ''}</div>`);
   }
   const lienCarte = lieuTexte ? `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(d.adresse || c.lieu)}` : '';
   blocs.push(`<div class="boutons">
     ${lienCarte ? `<a class="bouton noir" href="${esc(lienCarte)}" target="_blank" rel="noopener">${svg(ICO.itineraire, '#fff', 18)}Itinéraire</a>` : ''}
-    ${c.lien ? `<a class="bouton" href="${esc(c.lien)}" target="_blank" rel="noopener">${svg(ICO.agenda, '#1B1B1F', 18)}Google Agenda</a>` : ''}
+    <button class="bouton" data-action="partager">${svg(ICO.partager, 'currentColor', 18)}Partager</button>
+    ${c.lien ? `<a class="bouton" href="${esc(c.lien)}" target="_blank" rel="noopener">${svg(ICO.agenda, 'currentColor', 18)}Google Agenda</a>` : ''}
   </div>`);
   if (d.historique.length) {
     blocs.push(`<p class="histo"><b>Historique</b><br>${d.historique.slice(-8).reverse().map((h) => `${esc(fmtCourt.format(dateLocale(String(h.date))))} · ${esc(h.action)}`).join('<br>')}</p>`);
@@ -594,8 +636,8 @@ function vueDetail() {
     blocs.unshift(`<div class="bloc" style="border:2px dashed ${T.couleur}">
       <div class="bloc-titre">${svg(ICO.modifier, T.couleur, 18)}Mode édition</div>
       <p class="aide">Ajoute des infos avec les boutons en bas, retire un élément avec sa corbeille, ou modifie les infos principales.</p>
-      <button class="bouton" data-action="modifier">${svg(ICO.agenda, '#1B1B1F', 18)}Modifier titre, date, lieu, rappels…</button>
-      <button class="bouton danger" data-action="supprimer">${svg(ICO.poubelle, '#A3261E', 18)}Supprimer la carte</button>
+      <button class="bouton" data-action="modifier">${svg(ICO.agenda, 'currentColor', 18)}Modifier titre, date, lieu, rappels…</button>
+      <button class="bouton danger" data-action="supprimer">${svg(ICO.poubelle, 'currentColor', 18)}Supprimer la carte</button>
     </div>`);
   }
 
@@ -618,12 +660,51 @@ function vueDetail() {
       <button class="plus" data-action="ajouter" aria-label="Ajouter une note, une astuce, une tâche ou une idée">${svg(ICO.plus, '#3D2E00', 24, 2.4)}</button>
     </div>` : ''}`;
 }
+function activerGlisser() {
+  const zone = $('#liste-coches');
+  if (!zone || !etat.edition || !window.Sortable) return;
+  Sortable.create(zone, {
+    handle: '.poignee', animation: 150,
+    onEnd: (e) => {
+      if (e.oldIndex === e.newIndex) return;
+      modifierCarte(etat.courante, (b) => { const [x] = b.d.checklist.splice(e.oldIndex, 1); b.d.checklist.splice(e.newIndex, 0, x); }, null);
+    }
+  });
+}
+async function partagerCarte() {
+  const c = etat.cartes.find((x) => x.id === etat.courante);
+  if (!c) return;
+  const lieu = [c.lieu, c.d.adresse].filter(Boolean).join(', ');
+  const lignes = [c.titre, quandTexte(c, true)];
+  if (lieu) lignes.push('📍 ' + lieu, 'Itinéraire : https://www.google.com/maps/dir/?api=1&destination=' + encodeURIComponent(c.d.adresse || c.lieu));
+  if (c.d.notes) lignes.push('', c.d.notes);
+  const texte = lignes.join('\n');
+  try {
+    if (navigator.share) await navigator.share({ title: c.titre, text: texte });
+    else { await navigator.clipboard.writeText(texte); toast('Infos copiées : colle-les où tu veux.'); }
+  } catch { /* partage annulé */ }
+}
+let verrouEcran = null;
+async function ouvrirQRPleinEcran(texte, titre) {
+  const o = document.createElement('div');
+  o.className = 'qr-plein';
+  o.innerHTML = `<b>${esc(titre)}</b><div class="zone-qr-grand" data-texte="${esc(texte)}"></div><span class="code">${esc(texte.length > 80 ? texte.slice(0, 80) + '…' : texte)}</span><button class="bouton noir">Fermer</button>`;
+  document.body.appendChild(o);
+  dessinerQR(o.querySelector('.zone-qr-grand'));
+  try { if ('wakeLock' in navigator) verrouEcran = await navigator.wakeLock.request('screen'); } catch { /* pas grave */ }
+  try { if (document.documentElement.requestFullscreen) await document.documentElement.requestFullscreen(); } catch { /* pas grave */ }
+  o.addEventListener('click', async () => {
+    o.remove();
+    try { if (verrouEcran) await verrouEcran.release(); } catch {}
+    verrouEcran = null;
+    try { if (document.fullscreenElement) await document.exitFullscreen(); } catch {}
+  });
+}
 function boutonRetirer(liste, i) {
   if (!etat.edition) return '';
-  return `<button class="suppr" data-action="retirer" data-liste="${liste}" data-i="${i}" aria-label="Retirer">${svg(ICO.poubelle, '#A3261E', 18)}</button>`;
+  return `<button class="suppr" data-action="retirer" data-liste="${liste}" data-i="${i}" aria-label="Retirer">${svg(ICO.poubelle, 'currentColor', 18)}</button>`;
 }
-function dessinerQR() {
-  const zone = $('#zone-qr');
+function dessinerQR(zone = $('#zone-qr')) {
   if (!zone || !window.qrcode) return;
   try {
     const q = qrcode(0, 'M');
@@ -663,8 +744,11 @@ function vueRattacher() {
 function resumeScan(s) {
   if (!s) return '';
   const nb = s.brouillon.incertains.length;
-  return `<div class="resume-scan"><img src="${esc(s.apercu)}" alt="Ton screen">
-    <div class="txt"><b>${esc(s.brouillon.titre || 'Screen lu')}</b><span>${s.nbInfos} info${s.nbInfos > 1 ? 's' : ''} trouvée${s.nbInfos > 1 ? 's' : ''}${nb ? ` · ${nb} à vérifier` : ''}</span>
+  const vignette = s.pdf
+    ? `<div class="vignette-pdf">${svg(ICO.note, 'currentColor', 28)}<b>PDF</b></div>`
+    : `<img src="${esc(s.apercu)}" alt="Ton screen">`;
+  return `<div class="resume-scan">${vignette}
+    <div class="txt">${s.rang ? `<span class="surtitre" style="font-size:11px">Screen ${esc(s.rang)}</span>` : ''}<b>${esc(s.brouillon.titre || 'Screen lu')}</b><span>${s.nbInfos} info${s.nbInfos > 1 ? 's' : ''} trouvée${s.nbInfos > 1 ? 's' : ''}${nb ? ` · ${nb} à vérifier` : ''}</span>
     ${s.code ? '<span class="ok">✓ Code détecté</span>' : ''}</div></div>`;
 }
 
@@ -751,7 +835,14 @@ function vueReglages() {
         <div class="bloc-titre">${svg(ICO.etincelle, '#5B3FC4', 18)}Lecture des screens (Gemini)</div>
         <div class="champ"><label for="g-cle">Clé API Gemini</label><input id="g-cle" name="geminiKey" type="password" value="${esc(r.geminiKey)}" autocomplete="off"></div>
         <div class="champ"><label for="g-mod">Modèle</label><input id="g-mod" name="modele" value="${esc(r.modele)}"></div>
-        <p class="aide">La clé reste uniquement sur ce téléphone. « gemini-flash-latest » suit automatiquement le dernier modèle Flash.</p>
+        <p class="aide">La clé reste uniquement sur ce téléphone. « ${MODELE_DEFAUT} » est rapide et suffit pour lire les screens.</p>
+      </div>
+      <div class="bloc">
+        <div class="bloc-titre">${svg(ICO.etoile, 'currentColor', 18)}Apparence</div>
+        <div class="puces-wrap" role="radiogroup" aria-label="Thème">
+          ${[['auto', 'Automatique'], ['clair', 'Clair'], ['sombre', 'Sombre']].map(([v, t]) => `<label class="puce"><input type="radio" name="theme" value="${v}" ${r.theme === v ? 'checked' : ''}>${t}</label>`).join('')}
+        </div>
+        <p class="aide">« Automatique » suit le réglage de ton téléphone.</p>
       </div>
       ${blocInstallation(false)}
       <button type="submit" class="bouton noir" style="min-height:54px">Enregistrer les réglages</button>
@@ -761,12 +852,33 @@ function vueReglages() {
 }
 
 // ---------- Feuille d'ajout manuel (bouton +) ----------
+const MODELES = {
+  voyage: ['Passeport / carte d’identité', 'Billets et réservations', 'Chargeur de téléphone', 'Adaptateur prise', 'Assurance voyage', 'Carte bancaire', 'Médicaments', 'Crème solaire', 'Prévenir les voisins'],
+  sante: ['Carte d’identité', 'Ordonnance', 'Résultats d’examens', 'Liste des médicaments', 'Questions à poser'],
+  sortie: ['Billet', 'Pièce d’identité', 'Batterie du téléphone chargée', 'Monnaie pour le vestiaire'],
+  sport: ['Tenue', 'Chaussures', 'Gourde', 'Serviette', 'Cadenas'],
+  travail: ['Ordinateur et chargeur', 'Documents', 'Badge', 'Points à aborder'],
+  admin: ['Carte d’identité', 'Justificatif de domicile', 'Documents demandés', 'Numéro de dossier'],
+  repas: ['Confirmer la réservation', 'Prévenir des allergies'],
+  perso: ['Cadeau', 'Confirmer l’heure'],
+  autre: []
+};
 const AJOUTS = {
   note:      { t: 'Note',             s: 'Ajoutée aux notes de la carte',      ico: ICO.note,    coul: '#7A5A00', action: 'Note ajoutée' },
   astuce:    { t: 'Astuce',           s: 'Un conseil à garder sous la main',   ico: ICO.ampoule, coul: '#B08A00', action: 'Astuce ajoutée' },
   checklist: { t: 'Tâche check-list', s: 'À cocher, ex. « Passeport »',        ico: ICO.liste,   coul: '#0F7B6C', action: 'Tâche ajoutée' },
   idee:      { t: 'Idée à faire',     s: 'Une activité sans horaire précis',   ico: ICO.etoile,  coul: '#5B3FC4', action: 'Idée ajoutée' }
 };
+function suggestionsChecklist() {
+  const c = etat.cartes.find((x) => x.id === etat.courante);
+  if (!c) return '';
+  const deja = new Set(c.d.checklist.map((x) => x.texte.toLowerCase()));
+  const liste = (MODELES[c.type] || []).filter((t) => !deja.has(t.toLowerCase()));
+  if (!liste.length) return '';
+  return `<div class="champ"><span class="lab">Suggestions ${esc(typeDe(c.type).nom.toLowerCase())} (touche pour ajouter)</span>
+    <div class="puces-wrap">${liste.map((t) => `<button type="button" class="puce" data-suggestion="${esc(t)}">+ ${esc(t)}</button>`).join('')}
+    <button type="button" class="puce active" data-suggestion="*">Tout ajouter</button></div></div>`;
+}
 function ouvrirFeuille(etape = null) {
   const f = $('#feuille');
   if (!etape) {
@@ -780,6 +892,7 @@ function ouvrirFeuille(etape = null) {
       <h2 style="font-size:20px;font-weight:800;display:flex;gap:10px;align-items:center">${svg(a.ico, a.coul, 22)}${esc(a.t)}</h2>
       <div class="champ"><label for="a-texte">${etape === 'checklist' ? 'Une tâche par ligne' : 'Texte'}</label>
         <textarea id="a-texte" name="texte" rows="4" required></textarea></div>
+      ${etat.edition !== null && etape === 'checklist' ? suggestionsChecklist() : ''}
       <div class="boutons"><button type="button" class="bouton" data-ajout="fermer">Annuler</button><button type="submit" class="bouton noir" data-type="${etape}">Ajouter</button></div></form>`;
     setTimeout(() => { const t = $('#a-texte'); if (t) t.focus(); }, 50);
   }
@@ -788,6 +901,14 @@ function ouvrirFeuille(etape = null) {
 $('#feuille').addEventListener('click', (e) => {
   const f = $('#feuille');
   if (e.target === f) { f.close(); return; }
+  const sug = e.target.closest('[data-suggestion]');
+  if (sug) {
+    const zone = $('#a-texte');
+    const items = sug.dataset.suggestion === '*' ? [...f.querySelectorAll('[data-suggestion]')].map((b) => b.dataset.suggestion).filter((t) => t !== '*') : [sug.dataset.suggestion];
+    items.forEach((t) => { if (!zone.value.split('\n').includes(t)) zone.value = (zone.value.trim() ? zone.value.trim() + '\n' : '') + t; });
+    (sug.dataset.suggestion === '*' ? [...f.querySelectorAll('[data-suggestion]')] : [sug]).forEach((b) => b.remove());
+    return;
+  }
   const btn = e.target.closest('[data-ajout]');
   if (!btn) return;
   if (btn.dataset.ajout === 'fermer') f.close(); else ouvrirFeuille(btn.dataset.ajout);
@@ -815,7 +936,13 @@ function lancerScan(cible = null) {
   input.value = '';
   input.click();
 }
-$('#fichier').addEventListener('change', (e) => { const f = e.target.files[0]; if (f) traiterImage(f); });
+$('#fichier').addEventListener('change', (e) => { lancerFile([...e.target.files]); });
+function lancerFile(fichiers) {
+  fichiers = fichiers.filter((f) => f && (f.type.startsWith('image/') || f.type === 'application/pdf'));
+  if (!fichiers.length) return;
+  etat.file = fichiers; etat.fileTotal = fichiers.length;
+  suivantDansFile();
+}
 
 app.addEventListener('click', async (e) => {
   const el = e.target.closest('[data-action]');
@@ -823,6 +950,8 @@ app.addEventListener('click', async (e) => {
   const a = el.dataset.action;
   if (a === 'cocher') return; // géré par "change"
   if (a === 'ouvrir') { etat.courante = el.dataset.id; etat.vue = 'detail'; etat.edition = false; afficher(); window.scrollTo(0, 0); }
+  else if (a === 'qr-plein') { const c = etat.cartes.find((x) => x.id === etat.courante); ouvrirQRPleinEcran(el.dataset.texte, c ? c.titre : ''); }
+  else if (a === 'partager') { partagerCarte(); }
   else if (a === 'edition') { etat.edition = !etat.edition; afficher(); }
   else if (a === 'installer') { if (invitationInstall) { invitationInstall.prompt(); const r = await invitationInstall.userChoice; if (r.outcome === 'accepted') invitationInstall = null; afficher(); } }
   else if (a === 'liste') { etat.vue = 'liste'; afficher(); }
@@ -838,7 +967,8 @@ app.addEventListener('click', async (e) => {
     catch (err) { toast(err.message, 6000); }
     etat.chargement = null; afficher();
   }
-  else if (a === 'annuler') { etat.vue = etat.cibleScan ? 'detail' : (etat.brouillon && etat.brouillon.id ? 'detail' : 'liste'); etat.brouillon = null; etat.scan = null; etat.cibleScan = null; afficher(); }
+  else if (a === 'annuler' && etat.file.length && confirm('Passer ce screen et lire le suivant ?')) { etat.brouillon = null; etat.scan = null; suivantDansFile(); }
+  else if (a === 'annuler') { etat.file = []; etat.fileTotal = 0; etat.vue = etat.cibleScan ? 'detail' : (etat.brouillon && etat.brouillon.id ? 'detail' : 'liste'); etat.brouillon = null; etat.scan = null; etat.cibleScan = null; afficher(); }
   else if (a === 'modifier') { etat.brouillon = carteVersBrouillon(etat.cartes.find((x) => x.id === etat.courante)); etat.scan = null; etat.vue = 'verifier'; afficher(); window.scrollTo(0, 0); }
   else if (a === 'type') { lireFormulaire(); const b = etat.brouillon; const ancien = typeDe(b.type).rappels.join(); b.type = el.dataset.type; if (b.rappels.join() === ancien && !b.id) b.rappels = [...typeDe(b.type).rappels]; afficher(); }
   else if (a === 'ajouter-champ') { lireFormulaire(); let k = 'Info', n = 1; while (k in etat.brouillon.d.champs) k = 'Info ' + (++n); etat.brouillon.d.champs[k] = ''; afficher(); }
@@ -861,6 +991,14 @@ app.addEventListener('click', async (e) => {
     etat.chargement = null; afficher();
   }
 });
+app.addEventListener('input', (e) => {
+  if (e.target.id !== 'recherche') return;
+  etat.recherche = e.target.value;
+  const pos = e.target.selectionStart;
+  afficher();
+  const champ = $('#recherche');
+  if (champ) { champ.focus(); try { champ.setSelectionRange(pos, pos); } catch {} }
+});
 app.addEventListener('change', (e) => {
   const el = e.target;
   if (el.dataset.action === 'cocher') {
@@ -875,8 +1013,10 @@ app.addEventListener('submit', async (e) => {
     const r = reglages();
     ['clientId', 'agenda', 'geminiKey', 'modele'].forEach((k) => { r[k] = f.elements[k].value.trim(); });
     if (!r.agenda) r.agenda = 'primary';
-    if (!r.modele) r.modele = 'gemini-flash-latest';
+    if (!r.modele) r.modele = MODELE_DEFAUT;
+    r.theme = (f.querySelector('input[name=theme]:checked') || {}).value || 'auto';
     stock.ecrire('reglages', r);
+    appliquerTheme();
     toast('Réglages enregistrés ✓');
     etat.vue = 'liste'; afficher();
   }
@@ -907,8 +1047,14 @@ app.addEventListener('submit', async (e) => {
     etat.chargement = 'Enregistrement dans Google Agenda…'; afficher();
     try {
       const c = await sauver(b);
-      etat.courante = c.id; etat.vue = 'detail'; etat.brouillon = null; etat.scan = null; etat.cibleScan = null;
+      etat.courante = c.id; etat.vue = 'detail'; etat.brouillon = null; etat.scan = null;
       toast('Enregistré dans ton agenda ✓');
+      if (etat.file.length) {
+        // Les screens suivants se rattachent par défaut à la carte principale qu'on vient de créer
+        if (!etat.cibleScan) etat.cibleScan = c.parent || c.id;
+        etat.chargement = null; afficher(); suivantDansFile(); return;
+      }
+      etat.cibleScan = null; etat.fileTotal = 0;
     } catch (err) { toast(err.message, 7000); }
     etat.chargement = null; afficher(); window.scrollTo(0, 0);
   }
@@ -936,10 +1082,10 @@ window.addEventListener('appinstalled', () => { invitationInstall = null; toast(
 function blocInstallation(compact) {
   if (estInstallee()) return compact ? '' : `<div class="bloc"><div class="bloc-titre">${svg(ICO.coche, '#0F7B6C', 18)}L’app est installée</div></div>`;
   if (invitationInstall) {
-    return `<div class="bandeau">${svg(ICO.plus, '#1B1B1F')}<span>Installe l’app sur ton écran d’accueil pour l’ouvrir comme une vraie app.</span><button class="puce active" data-action="installer">Installer</button></div>`;
+    return `<div class="bandeau">${svg(ICO.plus, 'currentColor')}<span>Installe l’app sur ton écran d’accueil pour l’ouvrir comme une vraie app.</span><button class="puce active" data-action="installer">Installer</button></div>`;
   }
   if (compact) return '';
-  return `<div class="bloc"><div class="bloc-titre">${svg(ICO.plus, '#1B1B1F', 18)}Installer l’app</div>
+  return `<div class="bloc"><div class="bloc-titre">${svg(ICO.plus, 'currentColor', 18)}Installer l’app</div>
     <p class="aide">Dans Chrome, touche le menu <b>⋮</b> en haut à droite, puis <b>Ajouter à l’écran d’accueil</b> ou <b>Installer l’application</b>.</p></div>`;
 }
 
@@ -952,9 +1098,16 @@ async function demarrer() {
     history.replaceState(null, '', location.pathname);
     try {
       const c = await caches.open('partage');
-      const cle = new URL('./image-partagee', location.href).href;
-      const r = await c.match(cle);
-      if (r) { await c.delete(cle); traiterImage(await r.blob()); }
+      const fichiers = [];
+      for (let i = 0; i < 20; i++) {
+        const cle = new URL('./image-partagee-' + i, location.href).href;
+        const r = await c.match(cle);
+        if (!r) break;
+        const blob = await r.blob();
+        fichiers.push(new File([blob], 'partage-' + i, { type: r.headers.get('content-type') || blob.type }));
+        await c.delete(cle);
+      }
+      if (fichiers.length) lancerFile(fichiers);
     } catch { toast('Impossible de lire l’image partagée.'); }
   }
   await charger(false);

@@ -14,12 +14,13 @@
 <script src="lib/js-yaml.min.js" defer></script>
 <script src="lib/qrcode.js" defer></script>
 <script src="lib/jsQR.js" defer></script>
+<script src="lib/Sortable.min.js" defer></script>
 <script src="https://accounts.google.com/gsi/client" async defer></script>
 <script src="app.js" defer></script>
 </head>
 <body>
 <main id="app" aria-live="polite"></main>
-<input type="file" id="fichier" accept="image/*" hidden>
+<input type="file" id="fichier" accept="image/*,application/pdf" multiple hidden>
 <div id="toast" role="status"></div>
 <dialog id="feuille"></dialog>
 </body>

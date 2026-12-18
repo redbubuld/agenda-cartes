@@ -1,8 +1,8 @@
 // Service worker : fait marcher l'app hors ligne et reçoit les images partagées.
-const CACHE = 'agenda-cartes-v2'; // change ce numéro à chaque mise à jour
+const CACHE = 'agenda-cartes-v4'; // change ce numéro à chaque mise à jour
 const FICHIERS = [
   './', './index.html', './style.css', './app.js', './manifest.webmanifest',
-  './lib/js-yaml.min.js', './lib/qrcode.js', './lib/jsQR.js',
+  './lib/js-yaml.min.js', './lib/qrcode.js', './lib/jsQR.js', './lib/Sortable.min.js',
   './icons/icon-192.png', './icons/icon-512.png'
 ];
 
@@ -25,10 +25,11 @@ self.addEventListener('fetch', (e) => {
   if (e.request.method === 'POST' && url.pathname.endsWith('/partage')) {
     e.respondWith((async () => {
       const form = await e.request.formData();
-      const fichier = form.get('image');
-      if (fichier) {
-        const c = await caches.open('partage');
-        await c.put(new URL('./image-partagee', self.registration.scope).href, new Response(fichier));
+      const fichiers = form.getAll('image').slice(0, 20);
+      const c = await caches.open('partage');
+      for (let i = 0; i < fichiers.length; i++) {
+        await c.put(new URL('./image-partagee-' + i, self.registration.scope).href,
+          new Response(fichiers[i], { headers: { 'content-type': fichiers[i].type || 'image/jpeg' } }));
       }
       return Response.redirect(new URL('./?partage=1', self.registration.scope).href, 303);
     })());
