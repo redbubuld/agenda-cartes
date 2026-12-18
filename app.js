@@ -551,8 +551,10 @@ function afficher() {
   else if (etat.vue === 'rattacher') html = vueRattacher();
   else if (etat.vue === 'verifier') html = vueVerifier();
   else if (etat.vue === 'reglages') html = vueReglages();
-  if (etat.chargement) html += `<div class="chargement"><div class="rouage"></div>${esc(etat.chargement)}</div>`;
   app.innerHTML = html;
+  const ch = $('#chargement');
+  if (etat.chargement) { ch.innerHTML = `<div class="chargement-boite"><div class="rouage"></div><span>${esc(etat.chargement)}</span></div>`; ch.hidden = false; }
+  else { ch.hidden = true; ch.innerHTML = ''; }
   document.querySelectorAll('.qr-auto').forEach((z) => dessinerQR(z));
   if (etat.vue === 'detail') activerGlisser();
 }
@@ -1178,6 +1180,12 @@ app.addEventListener('input', (e) => {
 });
 app.addEventListener('change', (e) => {
   const el = e.target;
+  if (el.name === 'theme') {
+    stock.ecrire('reglages', { ...reglages(), theme: el.value });
+    appliquerTheme();
+    toast('Thème : ' + el.parentElement.textContent.trim());
+    return;
+  }
   if (el.dataset.action === 'cocher') {
     const i = Number(el.dataset.i);
     modifierCarte(etat.courante, (b) => { b.d.checklist[i].fait = el.checked; }, null);
