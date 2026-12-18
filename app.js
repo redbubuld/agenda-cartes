@@ -53,7 +53,40 @@ function svg(d, couleur = 'currentColor', taille = 20, epaisseur = 2) {
   return `<svg aria-hidden="true" width="${taille}" height="${taille}" viewBox="0 0 24 24" fill="none" stroke="${couleur}" stroke-width="${epaisseur}" stroke-linecap="round" stroke-linejoin="round"><path d="${d}"/></svg>`;
 }
 // Motif décoratif propre à chaque type (la touche de fantaisie)
-function motif(type, taille = 150) {
+// Motif unique calculé à partir du titre : même titre = même motif, sans réseau
+function graineDe(texte) {
+  let h = 2166136261;
+  for (const ch of String(texte)) { h ^= ch.codePointAt(0); h = Math.imul(h, 16777619); }
+  return h >>> 0;
+}
+function hasard(graine) {
+  let a = graine || 1;
+  return () => { a |= 0; a = (a + 0x6D2B79F5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+}
+function motifGenere(titre, taille) {
+  const r = hasard(graineDe(titre));
+  const entre = (a, b) => a + r() * (b - a);
+  const blanc = () => `fill="#fff" fill-opacity="${entre(0.08, 0.16).toFixed(2)}"`;
+  const trait = (e) => `fill="none" stroke="#fff" stroke-opacity="${entre(0.12, 0.2).toFixed(2)}" stroke-width="${e}" stroke-linecap="round"`;
+  const formes = [
+    () => { const x = entre(60, 170), y = entre(20, 130), rr = entre(22, 55); return `<circle cx="${x}" cy="${y}" r="${rr}" ${trait(entre(8, 16))}/>`; },
+    () => { const x = entre(70, 170), y = entre(20, 130); return `<circle cx="${x}" cy="${y}" r="${entre(12, 34)}" ${blanc()}/>`; },
+    () => { const x = entre(70, 160), y = entre(30, 120), n = 4 + Math.floor(r() * 4), R = entre(26, 50), ri = R * entre(0.4, 0.55), rot = r() * Math.PI;
+      const pts = []; for (let i = 0; i < n * 2; i++) { const a = rot + (i * Math.PI) / n, d = i % 2 ? ri : R; pts.push(`${(x + d * Math.cos(a)).toFixed(1)},${(y + d * Math.sin(a)).toFixed(1)}`); }
+      return `<polygon points="${pts.join(' ')}" ${blanc()}/>`; },
+    () => { const y = entre(40, 140), amp = entre(12, 28); return `<path d="M20 ${y} q 30 ${-amp} 60 0 t 60 0 t 60 0" ${trait(entre(6, 10))}/>`; },
+    () => { const x = entre(70, 160), y = entre(20, 120), c = entre(30, 56); return `<rect x="${x}" y="${y}" width="${c}" height="${c}" rx="${(c * 0.25).toFixed(1)}" transform="rotate(${Math.round(entre(-30, 30))} ${x + c / 2} ${y + c / 2})" ${trait(entre(7, 12))}/>`; },
+    () => { const x = entre(80, 170), y = entre(20, 130); let p = ''; for (let i = 0; i < 9; i++) p += `<circle cx="${(x + (i % 3) * 14).toFixed(1)}" cy="${(y + Math.floor(i / 3) * 14).toFixed(1)}" r="3.5" fill="#fff" fill-opacity=".22"/>`; return p; },
+    () => { const x = entre(80, 160), y = entre(30, 120), c = entre(34, 56); return `<path d="M${x} ${y - c / 2} L${x + c / 2} ${y + c / 2} L${x - c / 2} ${y + c / 2} Z" stroke-linejoin="round" ${trait(entre(7, 11))}/>`; }
+  ];
+  let contenu = '';
+  const nb = 3 + Math.floor(r() * 2);
+  for (let i = 0; i < nb; i++) contenu += formes[Math.floor(r() * formes.length)]();
+  if (r() < 0.35) contenu += `<circle cx="${entre(120, 180).toFixed(1)}" cy="${entre(15, 60).toFixed(1)}" r="${entre(8, 15).toFixed(1)}" fill="#FFE08A"/>`;
+  return `<svg class="motif" aria-hidden="true" width="${taille * 1.3}" height="${taille}" viewBox="0 0 200 150">${contenu}</svg>`;
+}
+function motif(type, taille = 150, titre = '') {
+  if (titre) return motifGenere(titre, taille);
   const b = 'fill="none" stroke="#fff" stroke-opacity=".16"';
   const m = {
     echeance: `<path d="M40 20h70M40 130h70M48 20v22a27 27 0 0 0 54 0V20M48 130v-22a27 27 0 0 1 54 0v22" ${b} stroke-width="10" stroke-linecap="round"/>`,
@@ -133,7 +166,6 @@ const etat = {
   mois: new Date(new Date().getFullYear(), new Date().getMonth(), 1),
   jourChoisi: null,
   anneesOuvertes: [],
-  anneeBudget: new Date().getFullYear(),
   file: [],                // screens en attente (scan de plusieurs fichiers)
   fileTotal: 0,
   besoinConnexion: false
@@ -325,7 +357,6 @@ function construireDescription(b) {
   if (d.adresse) l.push('📍 ' + d.adresse);
   if (d.telephone) l.push('📞 ' + d.telephone);
   if (d.reference) l.push('🔖 Réf. ' + d.reference);
-  if (d.prix !== null && d.prix !== undefined && d.prix !== '') l.push('💶 ' + formatPrix(d.prix, d.devise));
   Object.entries(d.champs || {}).forEach(([k, v]) => l.push(`• ${k} : ${v}`));
   if (d.notes) l.push('', d.notes);
   if (d.idees.length) { l.push('', 'À faire :'); d.idees.forEach((x) => l.push('• ' + x)); }
@@ -468,7 +499,7 @@ async function analyserAvecGemini(base64, mime = 'image/jpeg') {
   if (DEMO && !geminiKey) {
     return { titre: 'Billet de musée', type: 'sortie', date_debut: ajouterJours(ymd(new Date()), 30), heure_debut: '10:00', date_fin: null, heure_fin: null,
       lieu: 'Musée [Nom]', adresse: null, reference: 'MU-48213', telephone: null, qrcode: null, notes: 'Entrée côté parc', champs: { Tarif: 'Adulte' }, incertains: ['adresse'],
-      prix: 18, devise: 'EUR', recurrence_mois: null,
+      recurrence_mois: null,
       suggestions: { astuces: ['Arriver tôt pour éviter la file'], checklist: ['Billet sur le téléphone', 'Pièce d’identité'], idees: ['Café du musée', 'Parc juste à côté'] } };
   }
   if (!geminiKey) throw new Error('Ajoute ta clé Gemini dans les réglages pour lire les screens.');
@@ -484,7 +515,6 @@ Aujourd'hui nous sommes le ${ymd(new Date())}. Réponds UNIQUEMENT avec un objet
 - telephone ; qrcode : texte écrit en clair sous un code-barres, sinon null
 - notes : infos pratiques courtes (porte, siège, voiture, consignes, à apporter)
 - champs : objet {nom: valeur} pour les autres infos utiles (max 6)
-- prix : montant total payé (nombre, ex. 42.5) ou null ; devise : code ISO (ex. "EUR") ou null
 - recurrence_mois : si c'est un rendez-vous qui revient en général (dentiste 6, contrôle médical 12, coiffeur 2…), le nombre de mois habituel, sinon null
 - suggestions : objet avec jusqu'à 3 "astuces" utiles, jusqu'à 5 éléments de "checklist" à préparer, et jusqu'à 3 "idees" d'activités à faire sur place ou autour (listes de phrases courtes en français, adaptées à CET événement ; listes vides si rien de pertinent)
 - incertains : liste des clés que tu as dû deviner ou qui sont mal lisibles
@@ -524,7 +554,7 @@ async function traiterImage(fichier) {
     const img = await preparerImage(fichier);
     const [code, ia] = await Promise.all([img.pdf ? null : lireCode(img.bitmap, img.canvas, img.ctx), analyserAvecGemini(img.base64, img.mime)]);
     const type = TYPES[ia.type] ? ia.type : 'autre';
-    const nbInfos = ['titre', 'date_debut', 'heure_debut', 'lieu', 'adresse', 'reference', 'telephone', 'notes', 'prix'].filter((k) => ia[k]).length + Object.keys(ia.champs || {}).length + (code ? 1 : 0);
+    const nbInfos = ['titre', 'date_debut', 'heure_debut', 'lieu', 'adresse', 'reference', 'telephone', 'notes'].filter((k) => ia[k]).length + Object.keys(ia.champs || {}).length + (code ? 1 : 0);
     const b = {
       id: null, parent: null, type, titre: ia.titre || '', lieu: ia.lieu || '',
       dateDebut: ia.date_debut || '', heureDebut: ia.heure_debut || '',
@@ -536,8 +566,7 @@ async function traiterImage(fichier) {
         notes: ia.notes || '', idees: [], astuces: [], checklist: [],
         champs: ia.champs && typeof ia.champs === 'object' ? Object.fromEntries(Object.entries(ia.champs).filter(([, v]) => v !== null && v !== '').map(([k, v]) => [k, String(v)])) : {},
         historique: [],
-        prix: Number.isFinite(Number(ia.prix)) && ia.prix !== null && ia.prix !== '' ? Number(ia.prix) : null,
-        devise: ia.devise || 'EUR',
+        prix: null, devise: 'EUR',
         recurrence: Number(ia.recurrence_mois) || 0, suivi: '',
         suggestions: nettoyerSuggestions(ia.suggestions)
       },
@@ -613,7 +642,7 @@ function vueCarte(c) {
   if (c.d.qrcode) badges.push('<span class="badge">Code</span>');
   if (ajouts) badges.push(`<span class="badge">${ajouts} ajout${ajouts > 1 ? 's' : ''}</span>`);
   return `<button class="carte${passee ? ' passee' : ''}" style="background:${T.couleur}" data-action="ouvrir" data-id="${esc(c.id)}">
-    ${motif(c.type)}
+    ${motif(c.type, 150, c.titre)}
     <span class="haut"><span class="ico">${svg(T.icone, '#fff', 22)}</span>
       <span style="display:flex;flex-direction:column;min-width:0"><span class="type">${esc(T.nom)}</span><span class="nom">${esc(c.titre)}</span></span></span>
     <span class="quand">${c.type === 'echeance' ? 'Expire le ' : ''}${esc(quandTexte(c))}</span>
@@ -629,7 +658,7 @@ function vueCarteJourJ(c) {
   const deb = new Date(c.debut);
   const avant = !c.journee && deb > new Date();
   return `<div class="jourj" style="background:${T.couleur}">
-    ${motif(c.type, 170)}
+    ${motif(c.type, 170, c.titre)}
     <button class="jourj-haut" data-action="ouvrir" data-id="${esc(c.id)}">
       <span class="type">${esc(T.nom)}${parent ? ` · ${esc(parent.titre)}` : ''}</span>
       <span class="nom">${esc(c.titre)}</span>
@@ -670,40 +699,6 @@ function vueMois(cartes) {
     ${etat.jourChoisi ? `<span class="section-titre">${esc(fmtJourLong.format(dateLocale(etat.jourChoisi)))}</span>
       ${duJour.length ? `<div class="liste">${duJour.map(vueCarte).join('')}</div>` : '<p class="aide">Rien ce jour-là.</p>'}` : '<p class="aide">Touche un jour pour voir ses cartes.</p>'}`;
 }
-// ---------- Budget ----------
-function vueBudget(cartes) {
-  const an = etat.anneeBudget;
-  const avecPrix = cartes.filter((c) => c.d.prix !== null && c.d.prix !== undefined && new Date(c.debut).getFullYear() === an);
-  const devises = [...new Set(avecPrix.map((c) => c.d.devise || 'EUR'))];
-  const principale = devises.includes('EUR') || !devises.length ? 'EUR' : devises[0];
-  const enDevise = avecPrix.filter((c) => (c.d.devise || 'EUR') === principale);
-  const total = enDevise.reduce((n, c) => n + c.d.prix, 0);
-  const parType = {};
-  enDevise.forEach((c) => { parType[c.type] = (parType[c.type] || 0) + c.d.prix; });
-  const types = Object.entries(parType).sort((a, z) => z[1] - a[1]);
-  const max = Math.max(1, ...types.map(([, v]) => v));
-  const parMois = Array(12).fill(0);
-  enDevise.forEach((c) => { parMois[new Date(c.debut).getMonth()] += c.d.prix; });
-  const maxMois = Math.max(1, ...parMois);
-  const lettres = ['J', 'F', 'M', 'A', 'M', 'J', 'J', 'A', 'S', 'O', 'N', 'D'];
-  const autres = devises.filter((x) => x !== principale).map((dv) => formatPrix(avecPrix.filter((c) => (c.d.devise || 'EUR') === dv).reduce((n, c) => n + c.d.prix, 0), dv));
-  const top = [...enDevise].sort((a, z) => z.d.prix - a.d.prix).slice(0, 5);
-  return `<div class="bloc">
-      <div class="mois-tete"><button class="rond" data-action="budget-annee" data-sens="-1" aria-label="Année précédente">${svg(ICO.retour)}</button>
-        <b>${an}</b><button class="rond" data-action="budget-annee" data-sens="1" aria-label="Année suivante" style="transform:scaleX(-1)">${svg(ICO.retour)}</button></div>
-      <div style="text-align:center"><div class="total">${formatPrix(total, principale)}</div>
-        <span class="aide">${enDevise.length} carte${enDevise.length > 1 ? 's' : ''} avec un prix${autres.length ? ` · et aussi ${autres.join(', ')}` : ''}</span></div>
-    </div>
-    ${types.length ? `<div class="bloc"><div class="bloc-titre">Par type</div>
-      ${types.map(([t, v]) => `<div class="barre-ligne"><span class="barre-nom">${esc(typeDe(t).nom)}</span><span class="barre"><i style="width:${Math.round(v / max * 100)}%;background:${typeDe(t).couleur}"></i></span><b>${esc(formatPrix(v, principale))}</b></div>`).join('')}
-    </div>
-    <div class="bloc"><div class="bloc-titre">Par mois</div>
-      <div class="graph-mois" role="img" aria-label="Dépenses par mois">${parMois.map((v, i) => `<div class="col"><span class="baton" style="height:${Math.max(v ? 4 : 0, Math.round(v / maxMois * 100))}%"></span><small>${lettres[i]}</small></div>`).join('')}</div>
-    </div>
-    <div class="bloc"><div class="bloc-titre">Plus grosses dépenses</div>
-      ${top.map((c) => `<button class="sous-carte" style="background:${typeDe(c.type).couleur}14" data-action="ouvrir" data-id="${esc(c.id)}"><span class="ico" style="background:${typeDe(c.type).couleur}">${svg(typeDe(c.type).icone, '#fff')}</span><span class="txt"><b>${esc(c.titre)}</b><small>${esc(quandTexte(c))}</small></span><b>${esc(formatPrix(c.d.prix, c.d.devise))}</b></button>`).join('')}
-    </div>` : `<div class="vide"><p>Aucun prix enregistré en ${an}. Le prix est lu automatiquement sur tes billets, ou tu peux l’ajouter en modifiant une carte.</p></div>`}`;
-}
 function vueListe() {
   const r = reglages();
   const pret = DEMO || (r.clientId && r.geminiKey);
@@ -734,7 +729,6 @@ function vueListe() {
     corps += `<div class="onglets" role="tablist" aria-label="Affichage">
       <button role="tab" class="onglet${etat.affichage === 'liste' ? ' actif' : ''}" aria-selected="${etat.affichage === 'liste'}" data-action="affichage" data-mode="liste">${svg(ICO.liste2, 'currentColor', 18)}Liste</button>
       <button role="tab" class="onglet${etat.affichage === 'mois' ? ' actif' : ''}" aria-selected="${etat.affichage === 'mois'}" data-action="affichage" data-mode="mois">${svg(ICO.agenda, 'currentColor', 18)}Mois</button>
-      <button role="tab" class="onglet${etat.affichage === 'budget' ? ' actif' : ''}" aria-selected="${etat.affichage === 'budget'}" data-action="affichage" data-mode="budget">${svg(ICO.euro, 'currentColor', 18)}Budget</button>
     </div>`;
     if (parents.length > 2 && etat.affichage === 'liste') {
       corps += `<label class="recherche">${svg(ICO.chercher, 'currentColor', 18)}<span class="visuellement-cache">Rechercher</span><input id="recherche" type="search" placeholder="Rechercher, même dans les archives…" value="${esc(etat.recherche)}" enterkeyhint="search"></label>`;
@@ -747,8 +741,6 @@ function vueListe() {
     }
     if (etat.affichage === 'mois') {
       corps += vueMois(etat.cartes.filter(parType));
-    } else if (etat.affichage === 'budget') {
-      corps += vueBudget(etat.cartes.filter(parType));
     } else {
       aReprendre.slice(0, 2).forEach((c) => {
         corps += `<button class="bandeau" style="text-align:left;border:none;width:100%" data-action="ouvrir" data-id="${esc(c.id)}">${svg(ICO.actualiser, typeDe(c.type).couleur)}<span><b>${esc(c.titre)}</b> : il y a ${-joursAvant(new Date(c.fin))} jours. Reprendre rendez-vous ?</span>${svg('M9 6l6 6-6 6', 'currentColor', 18)}</button>`;
@@ -797,7 +789,6 @@ function vueDetail() {
   const infos = [];
   if (!c.journee) infos.push(['Heure', `${hm(new Date(c.debut))} – ${hm(new Date(c.fin))}`]);
   if (d.reference) infos.push(['Référence', d.reference]);
-  if (d.prix !== null && d.prix !== undefined) infos.push(['Prix', formatPrix(d.prix, d.devise)]);
   if (c.type === 'echeance') infos.unshift(['Expire le', fmtJourLong.format(new Date(c.debut))]);
   Object.entries(d.champs).forEach(([k, v]) => infos.push([k, v]));
   const blocs = [];
@@ -882,7 +873,7 @@ function vueDetail() {
   }
 
   return `<header class="tete" style="background:${T.couleur}">
-      ${motif(c.type, 170)}
+      ${motif(c.type, 170, c.titre)}
       <div class="ligne-boutons">
         <button class="rond clair" data-action="${parent ? 'ouvrir' : 'liste'}" ${parent ? `data-id="${esc(parent.id)}"` : ''} aria-label="Retour">${svg(ICO.retour, '#fff', 22)}</button>
         ${etat.edition
@@ -965,7 +956,7 @@ function vueRattacher() {
   return `<div class="page">
     <div class="entete" style="justify-content:flex-start"><button class="rond" data-action="annuler" aria-label="Fermer">${svg(ICO.fermer)}</button><h1 class="titre-page">Nouveau scan</h1></div>
     ${resumeScan(s)}
-    ${premiere && candidats.includes(premiere) && !etat.cibleScan ? `<div class="carte" style="background:${typeDe(premiere.type).couleur}">${motif(premiere.type, 120)}
+    ${premiere && candidats.includes(premiere) && !etat.cibleScan ? `<div class="carte" style="background:${typeDe(premiere.type).couleur}">${motif(premiere.type, 120, premiere.titre)}
       <span class="type" style="display:flex;gap:8px;align-items:center;position:relative">${svg(ICO.etincelle, '#FFE08A', 18)}Ça tombe pendant une de tes cartes</span>
       <span class="nom" style="position:relative">${esc(premiere.titre)} · ${esc(quandTexte(premiere))}</span></div>` : ''}
     <form class="form" id="form-rattacher">
@@ -1031,10 +1022,6 @@ function vueVerifier() {
         <div class="deux">${champ('reference', 'Référence', b.d.reference)}${champ('telephone', 'Téléphone', b.d.telephone, 'tel')}</div>
         ${champ('qrcode', 'Code (QR ou code-barres)', b.d.qrcode)}
         <div class="champ${inc.has('notes') ? ' incertain' : ''}"><label for="f-notes">Notes</label><textarea id="f-notes" name="notes" rows="3">${esc(b.d.notes)}</textarea></div>
-        <div class="deux">
-          <div class="champ${inc.has('prix') ? ' incertain' : ''}"><label for="f-prix">Prix payé</label><input id="f-prix" name="prix" type="number" inputmode="decimal" step="0.01" min="0" value="${b.d.prix ?? ''}"></div>
-          <div class="champ"><label for="f-devise">Devise</label><input id="f-devise" name="devise" value="${esc(b.d.devise || 'EUR')}" maxlength="3" style="text-transform:uppercase"></div>
-        </div>
         <div class="champ"><label for="f-recurrence">Revient tous les…</label>
           <select id="f-recurrence" name="recurrence">${[[0, 'Ne revient pas'], [1, '1 mois'], [2, '2 mois'], [3, '3 mois'], [6, '6 mois'], [12, '1 an'], [24, '2 ans']].map(([m, t]) => `<option value="${m}" ${Number(b.d.recurrence) === m ? 'selected' : ''}>${t}</option>`).join('')}</select>
           <span class="aide">Après le rendez-vous, l’app te proposera d’en reprendre un.</span></div>
@@ -1060,9 +1047,6 @@ function lireFormulaire() {
   b.d.adresse = v('adresse'); b.d.reference = v('reference'); b.d.telephone = v('telephone');
   if (v('qrcode') !== b.d.qrcode) { b.d.qrcode = v('qrcode'); b.d.qrformat = ''; }
   b.d.notes = f.elements.notes.value.trim();
-  b.d.prix = v('prix') === '' ? null : Number(v('prix').replace(',', '.'));
-  if (!Number.isFinite(b.d.prix)) b.d.prix = null;
-  b.d.devise = (v('devise') || 'EUR').toUpperCase();
   b.d.recurrence = Number(v('recurrence')) || 0;
   const champs = {};
   Object.keys(b.d.champs).forEach((_, i) => { const k = v('ck' + i); if (k) champs[k] = v('cv' + i); });
@@ -1277,7 +1261,7 @@ app.addEventListener('click', async (e) => {
   else if (a === 'suggestions-ignorer') { await modifierCarte(etat.courante, (b) => { b.d.suggestions = {}; }, null); }
   else if (a === 'reprendre') { preparerReprise(etat.cartes.find((x) => x.id === etat.courante), Number(el.dataset.mois)); }
   else if (a === 'reprendre-non') { await modifierCarte(etat.courante, (b) => { b.d.suivi = 'non'; }, null); }
-  else if (a === 'budget-annee') { etat.anneeBudget += Number(el.dataset.sens); afficher(); }
+
   else if (a === 'partager') { partagerCarte(); }
   else if (a === 'edition') { etat.edition = !etat.edition; afficher(); }
   else if (a === 'installer') { if (invitationInstall) { invitationInstall.prompt(); const r = await invitationInstall.userChoice; if (r.outcome === 'accepted') invitationInstall = null; afficher(); } }
@@ -1406,13 +1390,13 @@ function donneesDemo() {
   const ev = (o) => versCarte({ ...construireEvenement({ rappels: [1440, 60], dateFin: '', heureFin: '', lieu: '', parent: null, ...o, d: { adresse: '', reference: '', telephone: '', qrcode: '', qrformat: '', notes: '', idees: [], astuces: [], checklist: [], champs: {}, historique: [{ date: j(-2), action: 'Créée par scan' }], ...o.d } }), id: o.id, htmlLink: 'https://calendar.google.com' });
   return [
     ev({ id: 'd1', type: 'sante', titre: 'Dentiste', dateDebut: j(4), heureDebut: '14:30', heureFin: '15:00', lieu: 'Cabinet dentaire', d: { adresse: '[Rue et numéro], [Ville]', notes: 'Apporter la carte d’identité.' } }),
-    ev({ id: 'd2', type: 'sortie', titre: 'Soirée jazz', dateDebut: j(22), heureDebut: '20:00', heureFin: '23:00', lieu: '[Nom de la salle]', d: { qrcode: 'TICKET-2027-AB12CD', champs: { Portes: '19:00', Bloc: 'B' }, prix: 45, suggestions: { checklist: ['Billet sur le téléphone', 'Bouchons d’oreilles'], idees: ['Bar à cocktails avant le concert'], astuces: ['Les portes ouvrent 1 h avant : viens tôt pour une bonne place'] } } }),
+    ev({ id: 'd2', type: 'sortie', titre: 'Soirée jazz', dateDebut: j(22), heureDebut: '20:00', heureFin: '23:00', lieu: '[Nom de la salle]', d: { qrcode: 'TICKET-2027-AB12CD', champs: { Portes: '19:00', Bloc: 'B' }, suggestions: { checklist: ['Billet sur le téléphone', 'Bouchons d’oreilles'], idees: ['Bar à cocktails avant le concert'], astuces: ['Les portes ouvrent 1 h avant : viens tôt pour une bonne place'] } } }),
     ev({ id: 'd3', type: 'voyage', titre: 'Vacances', dateDebut: j(40), dateFin: j(47), heureDebut: '', rappels: [10080, 1440], d: { idees: ['Coucher de soleil au point de vue'], astuces: ['Acheter la carte de transport à l’aéroport'], checklist: [{ texte: 'Passeport', fait: true }, { texte: 'Adaptateur prise', fait: false }, { texte: 'Crème solaire', fait: false }] } }),
-    ev({ id: 'd4', type: 'voyage', parent: 'd3', titre: 'Vol aller', dateDebut: j(40), heureDebut: '07:40', heureFin: '10:05', d: { qrcode: 'M1DUPONT/PIERRE EABC123', reference: 'ABC123', prix: 189 } }),
-    ev({ id: 'd6', type: 'sortie', titre: 'Cinéma', dateDebut: j(0), heureDebut: '21:00', heureFin: '23:15', lieu: '[Nom du cinéma]', d: { adresse: '[Adresse du cinéma]', qrcode: 'CINE-SALLE4-RANG-F12', champs: { Salle: '4', Siège: 'F12' }, prix: 12.5 } }),
+    ev({ id: 'd4', type: 'voyage', parent: 'd3', titre: 'Vol aller', dateDebut: j(40), heureDebut: '07:40', heureFin: '10:05', d: { qrcode: 'M1DUPONT/PIERRE EABC123', reference: 'ABC123' } }),
+    ev({ id: 'd6', type: 'sortie', titre: 'Cinéma', dateDebut: j(0), heureDebut: '21:00', heureFin: '23:15', lieu: '[Nom du cinéma]', d: { adresse: '[Adresse du cinéma]', qrcode: 'CINE-SALLE4-RANG-F12', champs: { Salle: '4', Siège: 'F12' } } }),
     ev({ id: 'd7', type: 'sante', titre: 'Kiné', dateDebut: j(-400), heureDebut: '09:00', lieu: '[Cabinet]' }),
     ev({ id: 'd8', type: 'echeance', titre: 'Passeport expire', dateDebut: j(300), heureDebut: '', rappels: [40320, 10080], d: { notes: 'Prendre rendez-vous à la commune 2 mois avant.' } }),
-    ev({ id: 'd9', type: 'sante', titre: 'Dentiste (contrôle)', dateDebut: j(-12), heureDebut: '10:00', lieu: 'Cabinet dentaire', d: { recurrence: 6, telephone: '[Téléphone du cabinet]', prix: 35 } }),
+    ev({ id: 'd9', type: 'sante', titre: 'Dentiste (contrôle)', dateDebut: j(-12), heureDebut: '10:00', lieu: 'Cabinet dentaire', d: { recurrence: 6, telephone: '[Téléphone du cabinet]' } }),
     ev({ id: 'd5', type: 'repas', titre: 'Resto entre amis', dateDebut: j(-6), heureDebut: '19:30', lieu: '[Restaurant]' })
   ].sort((a, z) => a.debut.localeCompare(z.debut));
 }

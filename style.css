@@ -218,17 +218,6 @@ dialog#feuille::backdrop { background: rgba(20,20,25,.45); }
 .annee { display: flex; align-items: center; gap: 10px; min-height: 48px; padding: 0 14px; border-radius: 14px; border: 1.5px solid var(--bord); background: var(--blanc); font-size: 15px; text-align: left; }
 .annee span { flex: 1; color: var(--gris); font-size: 13px; }
 
-/* Budget */
-.total { font-size: 34px; font-weight: 800; letter-spacing: -.02em; }
-.barre-ligne { display: grid; grid-template-columns: 96px minmax(0, 1fr) auto; gap: 10px; align-items: center; font-size: 14px; }
-.barre-nom { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.barre { height: 12px; border-radius: 6px; background: var(--piste); overflow: hidden; }
-.barre i { display: block; height: 100%; border-radius: 6px; }
-.graph-mois { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 4px; height: 120px; align-items: end; }
-.graph-mois .col { display: flex; flex-direction: column; align-items: center; justify-content: flex-end; gap: 4px; height: 100%; }
-.graph-mois .baton { width: 100%; max-width: 18px; border-radius: 4px 4px 0 0; background: var(--encre); }
-.graph-mois small { font-size: 11px; color: var(--gris); }
-.onglets { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .suggestions { border: 2px dashed #5B3FC4; }
 .suggestions .puce { white-space: normal; height: auto; min-height: 36px; padding: 6px 12px; text-align: left; }
 .suggestions .puce { max-width: 100%; }
