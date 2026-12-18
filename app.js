@@ -556,11 +556,51 @@ async function modifierCarte(id, changer, action) {
 }
 
 // ---------- Lecture du screen ----------
+// ---------- PDF : on affiche la 1re page et on y cherche le QR ----------
+let pdfjs = null;
+async function chargerPdfJs() {
+  if (pdfjs) return pdfjs;
+  pdfjs = await import(new URL('lib/pdfjs/pdf.min.js', location.href).href);
+  pdfjs.GlobalWorkerOptions.workerSrc = new URL('lib/pdfjs/pdf.worker.min.js', location.href).href;
+  return pdfjs;
+}
+async function pagesPdf(fichier, maxPages = 3) {
+  const lib = await chargerPdfJs();
+  let doc;
+  try { doc = await lib.getDocument({ data: new Uint8Array(await fichier.arrayBuffer()) }).promise; }
+  catch (e) {
+    if (e && e.name === 'PasswordException') throw new Error('Ce PDF est protégé par un mot de passe : fais plutôt une capture d’écran du billet.');
+    throw new Error('Ce PDF est illisible ou abîmé.');
+  }
+  const pages = [];
+  for (let i = 1; i <= Math.min(doc.numPages, maxPages); i++) {
+    const page = await doc.getPage(i);
+    const base = page.getViewport({ scale: 1 });
+    const vue = page.getViewport({ scale: Math.min(3, 1600 / Math.max(base.width, base.height)) });
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.round(vue.width); canvas.height = Math.round(vue.height);
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+    await page.render({ canvasContext: ctx, viewport: vue }).promise;
+    pages.push({ canvas, ctx });
+  }
+  return { pages, total: doc.numPages };
+}
+const enBase64 = (blob) => new Promise((ok) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(',')[1]); r.readAsDataURL(blob); });
 async function preparerImage(fichier) {
-  const enBase64 = (blob) => new Promise((ok) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(',')[1]); r.readAsDataURL(blob); });
   if (fichier.type === 'application/pdf') {
     if (fichier.size > 15 * 1024 * 1024) throw new Error('Ce PDF est trop lourd (plus de 15 Mo).');
-    return { pdf: true, mime: 'application/pdf', base64: await enBase64(fichier), apercu: '' };
+    const res = { pdf: true, mime: 'application/pdf', base64: await enBase64(fichier), apercu: '', pages: [] };
+    try {
+      const { pages, total } = await pagesPdf(fichier);
+      res.pages = pages; res.totalPages = total;
+      const b = await new Promise((ok) => pages[0].canvas.toBlob(ok, 'image/jpeg', 0.82));
+      res.apercu = URL.createObjectURL(b);
+    } catch (e) {
+      if (/mot de passe|illisible/.test(e.message)) throw e;
+      /* pdf.js indisponible : on envoie quand même le PDF à Gemini */
+    }
+    return res;
   }
   const bitmap = await createImageBitmap(fichier);
   const max = 1280, ratio = Math.min(1, max / Math.max(bitmap.width, bitmap.height));
@@ -571,6 +611,18 @@ async function preparerImage(fichier) {
   ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
   const blob = await new Promise((ok) => canvas.toBlob(ok, 'image/jpeg', 0.82));
   return { bitmap, canvas, ctx, mime: 'image/jpeg', base64: await enBase64(blob), apercu: URL.createObjectURL(blob) };
+}
+// Image de secours d'un PDF (pages collées l'une sous l'autre) si Gemini refuse le PDF
+async function imageDesPages(pages) {
+  const larg = Math.max(...pages.map((p) => p.canvas.width));
+  const haut = pages.reduce((n, p) => n + p.canvas.height, 0);
+  const ratio = Math.min(1, 2400 / haut, 1400 / larg);
+  const cv = document.createElement('canvas');
+  cv.width = Math.round(larg * ratio); cv.height = Math.round(haut * ratio);
+  const ctx = cv.getContext('2d'); let y = 0;
+  ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, cv.width, cv.height);
+  pages.forEach((p) => { ctx.drawImage(p.canvas, 0, y, p.canvas.width * ratio, p.canvas.height * ratio); y += p.canvas.height * ratio; });
+  return enBase64(await new Promise((ok) => cv.toBlob(ok, 'image/jpeg', 0.85)));
 }
 async function lireCode(bitmap, canvas, ctx) {
   try {
@@ -612,7 +664,7 @@ async function analyserAvecGemini(base64, mime = 'image/jpeg', progres = null, n
   }
   if (!geminiKey) throw new Error('Ajoute ta clé Gemini dans les réglages pour lire les screens.');
   const types = Object.entries(TYPES).map(([k, v]) => `${k} (${v.nom})`).join(', ');
-  const consigne = `Tu lis une capture d'écran : confirmation de rendez-vous, billet, réservation, ticket ou e-mail.
+  const consigne = `Tu lis une capture d'écran ou un PDF : confirmation de rendez-vous, billet, réservation, ticket ou e-mail. S'il y a plusieurs pages, regroupe les infos de l'événement principal (ignore les conditions générales et la publicité).
 Aujourd'hui nous sommes le ${ymd(new Date())}. Réponds UNIQUEMENT avec un objet JSON contenant ces clés :
 - titre : titre court et clair en français (ex. "Dentiste", "Concert de X", "Vol Bruxelles → Rome")
 - type : un seul parmi ${types}
@@ -648,6 +700,7 @@ Si l'année manque, prends la prochaine date à venir. N'invente rien : mets nul
   if (!r.ok) {
     const t = await r.text();
     if (r.status === 429) throw new Error('Limite gratuite de Gemini atteinte pour aujourd’hui. Réessaie demain ou remplis la carte à la main.');
+    if (r.status === 400 && mime === 'application/pdf') { const e = new Error('Gemini n’a pas pu lire ce PDF.'); e.statut = 400; throw e; }
     if (r.status === 400 || r.status === 403) throw new Error('Gemini refuse la clé ou le modèle. Vérifie les réglages. (' + t.slice(0, 120) + ')');
     if (r.status === 404) throw new Error('Modèle Gemini introuvable : vérifie son nom dans les réglages.');
     throw new Error(`Gemini a répondu ${r.status}.`);
@@ -679,10 +732,26 @@ async function traiterImage(fichier) {
   afficher();
   try {
     const img = await preparerImage(fichier);
-    const [code, ia] = await Promise.all([img.pdf ? null : lireCode(img.bitmap, img.canvas, img.ctx), analyserAvecGemini(img.base64, img.mime, (brut) => {
+    const chercherCode = async () => {
+      if (!img.pdf) return lireCode(img.bitmap, img.canvas, img.ctx);
+      for (const p of img.pages || []) { const c = await lireCode(p.canvas, p.canvas, p.ctx); if (c) return c; }
+      return null;
+    };
+    const suivre = (brut) => {
       ['titre', 'type', 'date_debut', 'heure_debut', 'lieu'].forEach((k) => { const v = champPartiel(brut, k); if (v !== null) etat.lecture[k] = v; });
       majChargement();
-    }, fichier.name || '')]);
+    };
+    const lireAvecSecours = async () => {
+      try { return await analyserAvecGemini(img.base64, img.mime, suivre, fichier.name || ''); }
+      catch (e) {
+        // Certains modèles refusent les PDF : on renvoie les pages en image
+        if (img.pdf && img.pages && img.pages.length && (e.statut === 400 || e.statut === 415 || /PDF|mime|illisible/i.test(e.message))) {
+          return analyserAvecGemini(await imageDesPages(img.pages), 'image/jpeg', suivre, fichier.name || '');
+        }
+        throw e;
+      }
+    };
+    const [code, ia] = await Promise.all([chercherCode(), lireAvecSecours()]);
     vibrer(10);
     const type = TYPES[ia.type] ? ia.type : 'autre';
     const nbInfos = ['titre', 'date_debut', 'heure_debut', 'lieu', 'adresse', 'reference', 'telephone', 'notes'].filter((k) => ia[k]).length + Object.keys(ia.champs || {}).length + (code ? 1 : 0);
@@ -1309,7 +1378,7 @@ function resumeScan(s) {
   const nb = s.brouillon.incertains.length;
   const vignette = s.ics
     ? `<div class="vignette-pdf">${svg(ICO.agenda, 'currentColor', 28)}<b>.ics</b></div>`
-    : s.pdf
+    : s.pdf && !s.apercu
     ? `<div class="vignette-pdf">${svg(ICO.note, 'currentColor', 28)}<b>PDF</b></div>`
     : `<img src="${esc(s.apercu)}" alt="Ton screen">`;
   return `<div class="resume-scan">${vignette}
@@ -1690,10 +1759,27 @@ function lancerScan(cible = null) {
 }
 $('#fichier').addEventListener('change', (e) => { lancerFile([...e.target.files]); });
 const estIcs = (f) => f && (f.type === 'text/calendar' || /\.ics$/i.test(f.name || ''));
+async function typeReel(f) {
+  if (f.type && f.type !== 'application/octet-stream') return f;
+  const nom = f.name || '';
+  let type = /\.pdf$/i.test(nom) ? 'application/pdf' : /\.ics$/i.test(nom) ? 'text/calendar' : /\.(jpe?g)$/i.test(nom) ? 'image/jpeg' : /\.png$/i.test(nom) ? 'image/png' : /\.webp$/i.test(nom) ? 'image/webp' : '';
+  if (!type) {
+    const o = new Uint8Array(await f.slice(0, 12).arrayBuffer());
+    const debut = String.fromCharCode(...o);
+    if (debut.startsWith('%PDF')) type = 'application/pdf';
+    else if (o[0] === 0x89 && debut.slice(1, 4) === 'PNG') type = 'image/png';
+    else if (o[0] === 0xFF && o[1] === 0xD8) type = 'image/jpeg';
+    else if (debut.startsWith('RIFF') && debut.slice(8, 12) === 'WEBP') type = 'image/webp';
+    else if (debut.startsWith('GIF8')) type = 'image/gif';
+    else if (debut.startsWith('BEGIN:VCAL')) type = 'text/calendar';
+  }
+  return type ? new File([f], nom || 'fichier', { type }) : f;
+}
 async function lancerFile(fichiers) {
   const liste = [];
-  for (const f of fichiers) {
+  for (let f of fichiers) {
     if (!f) continue;
+    f = await typeReel(f);
     if (estIcs(f)) {
       try { lireIcs(await f.text()).forEach((b) => liste.push({ ics: b })); }
       catch { toast('Ce fichier d’invitation est illisible.'); }
