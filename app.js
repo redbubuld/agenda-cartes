@@ -17,6 +17,7 @@ const TYPES = {
   repas:   { nom: 'Repas',         couleur: '#B3245A', icone: 'M7 3v8M5 3v5a2 2 0 0 0 4 0V3M7 11v10M17 3c-2 2-2 7 0 8v10', rappels: [180] },
   admin:   { nom: 'Administratif', couleur: '#4A5468', icone: 'M6 3h9l4 4v14H6zM14 3v5h5M9 13h7M9 17h5', rappels: [1440, 60] },
   perso:   { nom: 'Perso',         couleur: '#8A5A00', icone: 'M9 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM3 20c0-3 3-5 6-5s6 2 6 5M17 11a3 3 0 1 0 0-6M21 20c0-2-1-4-4-5', rappels: [1440] },
+  echeance:{ nom: 'Échéance',      couleur: '#9C2F2F', icone: 'M6 2h12M6 22h12M7 2v4a5 5 0 0 0 10 0V2M7 22v-4a5 5 0 0 1 10 0v4', rappels: [40320, 10080] },
   autre:   { nom: 'Autre',         couleur: '#5F5A55', icone: 'M5 12h.01M12 12h.01M19 12h.01', rappels: [1440] }
 };
 const typeDe = (t) => TYPES[t] || TYPES.autre;
@@ -42,6 +43,7 @@ const ICO = {
   etincelle: 'M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z',
   tel: 'M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2z',
   partager: 'M18 8a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM6 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM18 22a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM8.6 13.5l6.8 4M15.4 6.5l-6.8 4',
+  euro: 'M18 6a7 7 0 1 0 0 12M4 10h10M4 14h10',
   liste2: 'M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01',
   image: 'M4 5h16v14H4zM4 15l4-4 4 4 3-3 5 5M15 9.5a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3z',
   chercher: 'M11 19a8 8 0 1 0 0-16 8 8 0 0 0 0 16zM21 21l-4.3-4.3',
@@ -54,6 +56,7 @@ function svg(d, couleur = 'currentColor', taille = 20, epaisseur = 2) {
 function motif(type, taille = 150) {
   const b = 'fill="none" stroke="#fff" stroke-opacity=".16"';
   const m = {
+    echeance: `<path d="M40 20h70M40 130h70M48 20v22a27 27 0 0 0 54 0V20M48 130v-22a27 27 0 0 1 54 0v22" ${b} stroke-width="10" stroke-linecap="round"/>`,
     sante: `<circle cx="75" cy="75" r="55" ${b} stroke-width="18"/><circle cx="75" cy="75" r="22" fill="#fff" fill-opacity=".1"/>`,
     sortie: `<path d="M75 12 L88 58 L136 60 L97 88 L112 134 L75 106 L38 134 L53 88 L14 60 L62 58 Z" fill="#fff" fill-opacity=".11"/>`,
     voyage: `<path d="M5 120 Q45 70 85 100 T165 80" ${b} stroke-width="9" stroke-linecap="round"/><circle cx="100" cy="45" r="16" fill="#FFE08A"/>`,
@@ -96,11 +99,15 @@ function texteDans(n) {
   return `Il y a ${-n} jours`;
 }
 const RAPPELS = [
-  { m: 10080, t: '1 semaine' }, { m: 2880, t: '2 jours' }, { m: 1440, t: 'La veille' },
+  { m: 40320, t: '4 semaines' }, { m: 10080, t: '1 semaine' }, { m: 2880, t: '2 jours' }, { m: 1440, t: 'La veille' },
   { m: 180, t: '3 h avant' }, { m: 60, t: '1 h avant' }, { m: 15, t: '15 min avant' }
 ];
 const nomRappel = (m) => (RAPPELS.find((r) => r.m === m) || { t: `${m} min avant` }).t;
 
+function formatPrix(montant, devise = 'EUR') {
+  try { return new Intl.NumberFormat('fr-BE', { style: 'currency', currency: devise || 'EUR' }).format(montant); }
+  catch { return `${montant} ${devise || ''}`.trim(); }
+}
 function toast(msg, duree = 3500) {
   const t = $('#toast');
   t.textContent = msg;
@@ -126,6 +133,7 @@ const etat = {
   mois: new Date(new Date().getFullYear(), new Date().getMonth(), 1),
   jourChoisi: null,
   anneesOuvertes: [],
+  anneeBudget: new Date().getFullYear(),
   file: [],                // screens en attente (scan de plusieurs fichiers)
   fileTotal: 0,
   besoinConnexion: false
@@ -147,7 +155,7 @@ const SCOPE_AGENDA = 'https://www.googleapis.com/auth/calendar.events';
 const SCOPE_DRIVE = 'https://www.googleapis.com/auth/drive.file';
 const scopesVoulus = () => (reglages().garderScreen ? [SCOPE_AGENDA, SCOPE_DRIVE] : [SCOPE_AGENDA]);
 // Couleurs Google Agenda (identifiants de couleur officiels) les plus proches de la palette
-const COULEURS_GOOGLE = { sante: '7', sortie: '3', voyage: '6', travail: '9', sport: '10', repas: '4', admin: '8', perso: '5' };
+const COULEURS_GOOGLE = { sante: '7', sortie: '3', voyage: '6', travail: '9', sport: '10', repas: '4', admin: '8', perso: '5', echeance: '11' };
 let jetonGoogle = stock.lire('jeton', null);
 
 function connecterGoogle() {
@@ -279,9 +287,19 @@ function versCarte(ev) {
       astuces: Array.isArray(donnees.astuces) ? donnees.astuces.map(String) : [],
       checklist: Array.isArray(donnees.checklist) ? donnees.checklist.map((x) => ({ texte: String(x.texte ?? x), fait: !!x.fait })) : [],
       champs: donnees.champs && typeof donnees.champs === 'object' ? donnees.champs : {},
-      historique: Array.isArray(donnees.historique) ? donnees.historique : []
+      historique: Array.isArray(donnees.historique) ? donnees.historique : [],
+      prix: Number.isFinite(Number(donnees.prix)) && donnees.prix !== '' && donnees.prix !== null && donnees.prix !== undefined ? Number(donnees.prix) : null,
+      devise: donnees.devise || 'EUR',
+      recurrence: Number(donnees.recurrence) || 0,
+      suivi: donnees.suivi || '',
+      suggestions: nettoyerSuggestions(donnees.suggestions)
     }
   };
+}
+function nettoyerSuggestions(s) {
+  const r = {};
+  if (s && typeof s === 'object') ['astuces', 'checklist', 'idees'].forEach((k) => { if (Array.isArray(s[k]) && s[k].length) r[k] = s[k].map(String).filter(Boolean).slice(0, 6); });
+  return r;
 }
 function carteVersBrouillon(c) {
   const deb = new Date(c.debut), fin = new Date(c.fin);
@@ -307,12 +325,16 @@ function construireDescription(b) {
   if (d.adresse) l.push('📍 ' + d.adresse);
   if (d.telephone) l.push('📞 ' + d.telephone);
   if (d.reference) l.push('🔖 Réf. ' + d.reference);
+  if (d.prix !== null && d.prix !== undefined && d.prix !== '') l.push('💶 ' + formatPrix(d.prix, d.devise));
   Object.entries(d.champs || {}).forEach(([k, v]) => l.push(`• ${k} : ${v}`));
   if (d.notes) l.push('', d.notes);
   if (d.idees.length) { l.push('', 'À faire :'); d.idees.forEach((x) => l.push('• ' + x)); }
   if (d.astuces.length) { l.push('', 'Astuces :'); d.astuces.forEach((x) => l.push('💡 ' + x)); }
   if (d.checklist.length) { l.push('', 'Check-list :'); d.checklist.forEach((x) => l.push((x.fait ? '☑ ' : '☐ ') + x.texte)); }
-  const yaml = jsyaml.dump(sansVide({ type: b.type, ...d, historique: d.historique.slice(-20) }), { lineWidth: -1 });
+  const donnees = { type: b.type, ...d, historique: d.historique.slice(-20) };
+  if (d.prix === null || d.prix === undefined || d.prix === '') { delete donnees.prix; delete donnees.devise; }
+  if (!d.recurrence) delete donnees.recurrence;
+  const yaml = jsyaml.dump(sansVide(donnees), { lineWidth: -1 });
   return `${typeDe(b.type).nom}\n${l.join('\n')}\n\n${SEPARATEUR}\n${yaml}`;
 }
 function heureFinParDefaut(date, heure) {
@@ -350,7 +372,7 @@ async function charger(interactif = false) {
   if (DEMO) { etat.cartes = donneesDemo(); return; }
   if (!reglages().clientId) return;
   const debut = new Date(); debut.setFullYear(debut.getFullYear() - 3);
-  const fin = new Date(); fin.setFullYear(fin.getFullYear() + 2);
+  const fin = new Date(); fin.setFullYear(fin.getFullYear() + 12);
   try {
     const items = [];
     let page = null, tours = 0;
@@ -445,7 +467,9 @@ async function analyserAvecGemini(base64, mime = 'image/jpeg') {
   const { geminiKey, modele } = reglages();
   if (DEMO && !geminiKey) {
     return { titre: 'Billet de musée', type: 'sortie', date_debut: ajouterJours(ymd(new Date()), 30), heure_debut: '10:00', date_fin: null, heure_fin: null,
-      lieu: 'Musée [Nom]', adresse: null, reference: 'MU-48213', telephone: null, qrcode: null, notes: 'Entrée côté parc', champs: { Tarif: 'Adulte' }, incertains: ['adresse'] };
+      lieu: 'Musée [Nom]', adresse: null, reference: 'MU-48213', telephone: null, qrcode: null, notes: 'Entrée côté parc', champs: { Tarif: 'Adulte' }, incertains: ['adresse'],
+      prix: 18, devise: 'EUR', recurrence_mois: null,
+      suggestions: { astuces: ['Arriver tôt pour éviter la file'], checklist: ['Billet sur le téléphone', 'Pièce d’identité'], idees: ['Café du musée', 'Parc juste à côté'] } };
   }
   if (!geminiKey) throw new Error('Ajoute ta clé Gemini dans les réglages pour lire les screens.');
   const types = Object.entries(TYPES).map(([k, v]) => `${k} (${v.nom})`).join(', ');
@@ -460,7 +484,12 @@ Aujourd'hui nous sommes le ${ymd(new Date())}. Réponds UNIQUEMENT avec un objet
 - telephone ; qrcode : texte écrit en clair sous un code-barres, sinon null
 - notes : infos pratiques courtes (porte, siège, voiture, consignes, à apporter)
 - champs : objet {nom: valeur} pour les autres infos utiles (max 6)
+- prix : montant total payé (nombre, ex. 42.5) ou null ; devise : code ISO (ex. "EUR") ou null
+- recurrence_mois : si c'est un rendez-vous qui revient en général (dentiste 6, contrôle médical 12, coiffeur 2…), le nombre de mois habituel, sinon null
+- suggestions : objet avec jusqu'à 3 "astuces" utiles, jusqu'à 5 éléments de "checklist" à préparer, et jusqu'à 3 "idees" d'activités à faire sur place ou autour (listes de phrases courtes en français, adaptées à CET événement ; listes vides si rien de pertinent)
 - incertains : liste des clés que tu as dû deviner ou qui sont mal lisibles
+ÉCHÉANCES : si l'image est un document avec une date d'expiration ou de fin (passeport, carte d'identité, permis, carte de séjour, assurance, contrôle technique, abonnement, garantie, contrat), mets type "echeance", date_debut = la date d'expiration, heure_debut = null, et un titre comme "Passeport expire" ou "Contrôle technique à refaire". Pour un ticket de caisse, la date de fin de garantie si elle est indiquée.
+CONFIDENTIALITÉ : ne recopie JAMAIS le numéro d'un document d'identité, d'un permis, d'une carte bancaire ou d'un compte (mets null à la place).
 Si l'année manque, prends la prochaine date à venir. N'invente rien : mets null si l'info n'apparaît pas.`;
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modele || MODELE_DEFAUT)}:generateContent`;
   const appel = (rapide) => fetch(url, {
@@ -495,7 +524,7 @@ async function traiterImage(fichier) {
     const img = await preparerImage(fichier);
     const [code, ia] = await Promise.all([img.pdf ? null : lireCode(img.bitmap, img.canvas, img.ctx), analyserAvecGemini(img.base64, img.mime)]);
     const type = TYPES[ia.type] ? ia.type : 'autre';
-    const nbInfos = ['titre', 'date_debut', 'heure_debut', 'lieu', 'adresse', 'reference', 'telephone', 'notes'].filter((k) => ia[k]).length + Object.keys(ia.champs || {}).length + (code ? 1 : 0);
+    const nbInfos = ['titre', 'date_debut', 'heure_debut', 'lieu', 'adresse', 'reference', 'telephone', 'notes', 'prix'].filter((k) => ia[k]).length + Object.keys(ia.champs || {}).length + (code ? 1 : 0);
     const b = {
       id: null, parent: null, type, titre: ia.titre || '', lieu: ia.lieu || '',
       dateDebut: ia.date_debut || '', heureDebut: ia.heure_debut || '',
@@ -506,7 +535,11 @@ async function traiterImage(fichier) {
         qrcode: code ? code.texte : (ia.qrcode || ''), qrformat: code ? code.format : '',
         notes: ia.notes || '', idees: [], astuces: [], checklist: [],
         champs: ia.champs && typeof ia.champs === 'object' ? Object.fromEntries(Object.entries(ia.champs).filter(([, v]) => v !== null && v !== '').map(([k, v]) => [k, String(v)])) : {},
-        historique: []
+        historique: [],
+        prix: Number.isFinite(Number(ia.prix)) && ia.prix !== null && ia.prix !== '' ? Number(ia.prix) : null,
+        devise: ia.devise || 'EUR',
+        recurrence: Number(ia.recurrence_mois) || 0, suivi: '',
+        suggestions: nettoyerSuggestions(ia.suggestions)
       },
       incertains: Array.isArray(ia.incertains) ? ia.incertains : [],
       nouvellePiece: fichier, pieces: []
@@ -583,7 +616,7 @@ function vueCarte(c) {
     ${motif(c.type)}
     <span class="haut"><span class="ico">${svg(T.icone, '#fff', 22)}</span>
       <span style="display:flex;flex-direction:column;min-width:0"><span class="type">${esc(T.nom)}</span><span class="nom">${esc(c.titre)}</span></span></span>
-    <span class="quand">${esc(quandTexte(c))}</span>
+    <span class="quand">${c.type === 'echeance' ? 'Expire le ' : ''}${esc(quandTexte(c))}</span>
     ${c.lieu || c.d.adresse ? `<span class="ou">${esc(c.lieu || c.d.adresse)}</span>` : ''}
     ${badges.length ? `<span class="badges">${badges.join('')}</span>` : ''}
   </button>`;
@@ -637,6 +670,40 @@ function vueMois(cartes) {
     ${etat.jourChoisi ? `<span class="section-titre">${esc(fmtJourLong.format(dateLocale(etat.jourChoisi)))}</span>
       ${duJour.length ? `<div class="liste">${duJour.map(vueCarte).join('')}</div>` : '<p class="aide">Rien ce jour-là.</p>'}` : '<p class="aide">Touche un jour pour voir ses cartes.</p>'}`;
 }
+// ---------- Budget ----------
+function vueBudget(cartes) {
+  const an = etat.anneeBudget;
+  const avecPrix = cartes.filter((c) => c.d.prix !== null && c.d.prix !== undefined && new Date(c.debut).getFullYear() === an);
+  const devises = [...new Set(avecPrix.map((c) => c.d.devise || 'EUR'))];
+  const principale = devises.includes('EUR') || !devises.length ? 'EUR' : devises[0];
+  const enDevise = avecPrix.filter((c) => (c.d.devise || 'EUR') === principale);
+  const total = enDevise.reduce((n, c) => n + c.d.prix, 0);
+  const parType = {};
+  enDevise.forEach((c) => { parType[c.type] = (parType[c.type] || 0) + c.d.prix; });
+  const types = Object.entries(parType).sort((a, z) => z[1] - a[1]);
+  const max = Math.max(1, ...types.map(([, v]) => v));
+  const parMois = Array(12).fill(0);
+  enDevise.forEach((c) => { parMois[new Date(c.debut).getMonth()] += c.d.prix; });
+  const maxMois = Math.max(1, ...parMois);
+  const lettres = ['J', 'F', 'M', 'A', 'M', 'J', 'J', 'A', 'S', 'O', 'N', 'D'];
+  const autres = devises.filter((x) => x !== principale).map((dv) => formatPrix(avecPrix.filter((c) => (c.d.devise || 'EUR') === dv).reduce((n, c) => n + c.d.prix, 0), dv));
+  const top = [...enDevise].sort((a, z) => z.d.prix - a.d.prix).slice(0, 5);
+  return `<div class="bloc">
+      <div class="mois-tete"><button class="rond" data-action="budget-annee" data-sens="-1" aria-label="Année précédente">${svg(ICO.retour)}</button>
+        <b>${an}</b><button class="rond" data-action="budget-annee" data-sens="1" aria-label="Année suivante" style="transform:scaleX(-1)">${svg(ICO.retour)}</button></div>
+      <div style="text-align:center"><div class="total">${formatPrix(total, principale)}</div>
+        <span class="aide">${enDevise.length} carte${enDevise.length > 1 ? 's' : ''} avec un prix${autres.length ? ` · et aussi ${autres.join(', ')}` : ''}</span></div>
+    </div>
+    ${types.length ? `<div class="bloc"><div class="bloc-titre">Par type</div>
+      ${types.map(([t, v]) => `<div class="barre-ligne"><span class="barre-nom">${esc(typeDe(t).nom)}</span><span class="barre"><i style="width:${Math.round(v / max * 100)}%;background:${typeDe(t).couleur}"></i></span><b>${esc(formatPrix(v, principale))}</b></div>`).join('')}
+    </div>
+    <div class="bloc"><div class="bloc-titre">Par mois</div>
+      <div class="graph-mois" role="img" aria-label="Dépenses par mois">${parMois.map((v, i) => `<div class="col"><span class="baton" style="height:${Math.max(v ? 4 : 0, Math.round(v / maxMois * 100))}%"></span><small>${lettres[i]}</small></div>`).join('')}</div>
+    </div>
+    <div class="bloc"><div class="bloc-titre">Plus grosses dépenses</div>
+      ${top.map((c) => `<button class="sous-carte" style="background:${typeDe(c.type).couleur}14" data-action="ouvrir" data-id="${esc(c.id)}"><span class="ico" style="background:${typeDe(c.type).couleur}">${svg(typeDe(c.type).icone, '#fff')}</span><span class="txt"><b>${esc(c.titre)}</b><small>${esc(quandTexte(c))}</small></span><b>${esc(formatPrix(c.d.prix, c.d.devise))}</b></button>`).join('')}
+    </div>` : `<div class="vide"><p>Aucun prix enregistré en ${an}. Le prix est lu automatiquement sur tes billets, ou tu peux l’ajouter en modifiant une carte.</p></div>`}`;
+}
 function vueListe() {
   const r = reglages();
   const pret = DEMO || (r.clientId && r.geminiKey);
@@ -649,7 +716,10 @@ function vueListe() {
   const filtrees = parents.filter((c) => parType(c) && correspond(c));
   // Jour J : toutes les cartes du jour, y compris les réservations d'un voyage
   const duJour = q ? [] : etat.cartes.filter((c) => parType(c) && estAujourdhui(c)).sort((a, z) => a.debut.localeCompare(z.debut));
-  const aVenir = filtrees.filter((c) => joursAvant(new Date(c.fin)) >= 0 && !duJour.includes(c));
+  const aVenirTout = filtrees.filter((c) => joursAvant(new Date(c.fin)) >= 0 && !duJour.includes(c));
+  const aVenir = aVenirTout.filter((c) => c.type !== 'echeance');
+  const echeances = aVenirTout.filter((c) => c.type === 'echeance');
+  const aReprendre = etat.cartes.filter((c) => c.d.recurrence && !c.d.suivi && c.type !== 'echeance' && joursAvant(new Date(c.fin)) < 0 && joursAvant(new Date(c.fin)) > -90);
   const passees = filtrees.filter((c) => joursAvant(new Date(c.fin)) < 0).reverse();
   const mois = new Intl.DateTimeFormat('fr-BE', { month: 'long', year: 'numeric' }).format(new Date());
   let corps = '';
@@ -664,6 +734,7 @@ function vueListe() {
     corps += `<div class="onglets" role="tablist" aria-label="Affichage">
       <button role="tab" class="onglet${etat.affichage === 'liste' ? ' actif' : ''}" aria-selected="${etat.affichage === 'liste'}" data-action="affichage" data-mode="liste">${svg(ICO.liste2, 'currentColor', 18)}Liste</button>
       <button role="tab" class="onglet${etat.affichage === 'mois' ? ' actif' : ''}" aria-selected="${etat.affichage === 'mois'}" data-action="affichage" data-mode="mois">${svg(ICO.agenda, 'currentColor', 18)}Mois</button>
+      <button role="tab" class="onglet${etat.affichage === 'budget' ? ' actif' : ''}" aria-selected="${etat.affichage === 'budget'}" data-action="affichage" data-mode="budget">${svg(ICO.euro, 'currentColor', 18)}Budget</button>
     </div>`;
     if (parents.length > 2 && etat.affichage === 'liste') {
       corps += `<label class="recherche">${svg(ICO.chercher, 'currentColor', 18)}<span class="visuellement-cache">Rechercher</span><input id="recherche" type="search" placeholder="Rechercher, même dans les archives…" value="${esc(etat.recherche)}" enterkeyhint="search"></label>`;
@@ -676,14 +747,20 @@ function vueListe() {
     }
     if (etat.affichage === 'mois') {
       corps += vueMois(etat.cartes.filter(parType));
+    } else if (etat.affichage === 'budget') {
+      corps += vueBudget(etat.cartes.filter(parType));
     } else {
+      aReprendre.slice(0, 2).forEach((c) => {
+        corps += `<button class="bandeau" style="text-align:left;border:none;width:100%" data-action="ouvrir" data-id="${esc(c.id)}">${svg(ICO.actualiser, typeDe(c.type).couleur)}<span><b>${esc(c.titre)}</b> : il y a ${-joursAvant(new Date(c.fin))} jours. Reprendre rendez-vous ?</span>${svg('M9 6l6 6-6 6', 'currentColor', 18)}</button>`;
+      });
       if (duJour.length) corps += `<span class="section-titre">Aujourd’hui</span><div class="liste">${duJour.map(vueCarteJourJ).join('')}</div>`;
-      if (!aVenir.length && !passees.length && !duJour.length && q) {
+      if (!aVenirTout.length && !passees.length && !duJour.length && q) {
         corps += `<div class="vide"><p>Aucune carte ne contient « ${esc(etat.recherche)} ».</p></div>`;
-      } else if (!aVenir.length && !passees.length && !duJour.length) {
+      } else if (!aVenirTout.length && !passees.length && !duJour.length) {
         corps += `<div class="vide"><h2>Aucune carte pour l’instant</h2><p>Fais une capture d’écran d’une confirmation ou d’un billet, puis touche « Scanner un screen ». Tu peux aussi partager une image ou un PDF vers l’app depuis ta galerie.</p></div>`;
       }
       if (aVenir.length) corps += `<span class="section-titre">À venir</span><div class="liste">${aVenir.map(vueCarte).join('')}</div>`;
+      if (echeances.length) corps += `<span class="section-titre">Échéances</span><div class="liste">${echeances.map(vueCarte).join('')}</div>`;
       if (passees.length) {
         // Archives rangées par année (ouvertes automatiquement pendant une recherche)
         const annees = {};
@@ -720,6 +797,8 @@ function vueDetail() {
   const infos = [];
   if (!c.journee) infos.push(['Heure', `${hm(new Date(c.debut))} – ${hm(new Date(c.fin))}`]);
   if (d.reference) infos.push(['Référence', d.reference]);
+  if (d.prix !== null && d.prix !== undefined) infos.push(['Prix', formatPrix(d.prix, d.devise)]);
+  if (c.type === 'echeance') infos.unshift(['Expire le', fmtJourLong.format(new Date(c.debut))]);
   Object.entries(d.champs).forEach(([k, v]) => infos.push([k, v]));
   const blocs = [];
 
@@ -757,6 +836,26 @@ function vueDetail() {
       <div class="progres"><div style="width:${Math.round(faits / d.checklist.length * 100)}%"></div></div>
       <div id="liste-coches">${d.checklist.map((x, i) => `<div class="item" data-i="${i}">${etat.edition ? `<span class="poignee" aria-hidden="true">⠿</span>` : ''}<label class="coche${x.fait ? ' fait' : ''}" style="flex:1"><input type="checkbox" data-action="cocher" data-i="${i}" ${x.fait ? 'checked' : ''} style="accent-color:#0F7B6C"><span>${esc(x.texte)}</span></label>${boutonRetirer('checklist', i)}</div>`).join('')}</div>
       ${etat.edition && d.checklist.length > 1 ? '<span class="aide">Maintiens ⠿ et fais glisser pour changer l’ordre.</span>' : ''}</div>`);
+  }
+  const sug = c.d.suggestions || {};
+  const nbSug = ['astuces', 'checklist', 'idees'].reduce((n, k) => n + (sug[k] || []).length, 0);
+  if (nbSug) {
+    const groupes = [['checklist', 'À préparer', ICO.liste], ['idees', 'À faire', ICO.etoile], ['astuces', 'Astuces', ICO.ampoule]];
+    blocs.unshift(`<div class="bloc suggestions"><div class="bloc-titre">${svg(ICO.etincelle, '#5B3FC4', 18)}Suggestions de Gemini<span class="compte">${nbSug}</span></div>
+      <p class="aide">Touche une suggestion pour l’ajouter à ta carte.</p>
+      ${groupes.filter(([k]) => (sug[k] || []).length).map(([k, t, ico]) => `<div class="champ"><span class="lab" style="display:flex;gap:6px;align-items:center">${svg(ico, 'currentColor', 16)}${t}</span>
+        <div class="puces-wrap">${sug[k].map((x, i) => `<button class="puce" data-action="suggestion" data-liste="${k}" data-i="${i}">+ ${esc(x)}</button>`).join('')}</div></div>`).join('')}
+      <div class="boutons"><button class="bouton" data-action="suggestions-toutes">Tout ajouter</button><button class="bouton" data-action="suggestions-ignorer">Ignorer</button></div>
+    </div>`);
+  }
+  const finie = joursAvant(new Date(c.fin)) < 0;
+  if (finie && c.type !== 'echeance' && !c.d.suivi) {
+    const choix = [[1, '1 mois'], [3, '3 mois'], [6, '6 mois'], [12, '1 an']];
+    if (c.d.recurrence && !choix.some(([m]) => m === c.d.recurrence)) choix.push([c.d.recurrence, `${c.d.recurrence} mois`]);
+    blocs.unshift(`<div class="bloc" style="border:2px solid ${T.couleur}"><div class="bloc-titre">${svg(ICO.actualiser, T.couleur, 18)}Reprendre rendez-vous ?</div>
+      <p class="aide">${c.d.recurrence ? `D’habitude, ça revient tous les ${c.d.recurrence} mois.` : 'Crée la prochaine carte en un tap.'} Tu pourras ajuster la date avant d’enregistrer.</p>
+      <div class="puces-wrap">${choix.map(([m, t]) => `<button class="puce${m === c.d.recurrence ? ' active' : ''}" data-action="reprendre" data-mois="${m}">Dans ${t}</button>`).join('')}
+      <button class="puce" data-action="reprendre-non">Non merci</button></div></div>`);
   }
   if (c.pieces.length) {
     blocs.push(`<div class="bloc"><div class="bloc-titre">${svg(ICO.image, T.couleur, 18)}Screen d’origine<span class="compte">${c.pieces.length}</span></div>
@@ -932,6 +1031,13 @@ function vueVerifier() {
         <div class="deux">${champ('reference', 'Référence', b.d.reference)}${champ('telephone', 'Téléphone', b.d.telephone, 'tel')}</div>
         ${champ('qrcode', 'Code (QR ou code-barres)', b.d.qrcode)}
         <div class="champ${inc.has('notes') ? ' incertain' : ''}"><label for="f-notes">Notes</label><textarea id="f-notes" name="notes" rows="3">${esc(b.d.notes)}</textarea></div>
+        <div class="deux">
+          <div class="champ${inc.has('prix') ? ' incertain' : ''}"><label for="f-prix">Prix payé</label><input id="f-prix" name="prix" type="number" inputmode="decimal" step="0.01" min="0" value="${b.d.prix ?? ''}"></div>
+          <div class="champ"><label for="f-devise">Devise</label><input id="f-devise" name="devise" value="${esc(b.d.devise || 'EUR')}" maxlength="3" style="text-transform:uppercase"></div>
+        </div>
+        <div class="champ"><label for="f-recurrence">Revient tous les…</label>
+          <select id="f-recurrence" name="recurrence">${[[0, 'Ne revient pas'], [1, '1 mois'], [2, '2 mois'], [3, '3 mois'], [6, '6 mois'], [12, '1 an'], [24, '2 ans']].map(([m, t]) => `<option value="${m}" ${Number(b.d.recurrence) === m ? 'selected' : ''}>${t}</option>`).join('')}</select>
+          <span class="aide">Après le rendez-vous, l’app te proposera d’en reprendre un.</span></div>
         <div class="champ"><span class="lab">Autres infos</span>
           ${Object.entries(b.d.champs).map(([k, v], i) => `<div class="ligne-champ"><input name="ck${i}" value="${esc(k)}" aria-label="Nom de l’info"><input name="cv${i}" value="${esc(v)}" aria-label="Valeur"><button type="button" class="suppr" data-action="retirer-champ" data-i="${i}" aria-label="Retirer cette info">${svg(ICO.fermer, 'currentColor', 16)}</button></div>`).join('')}
           <button type="button" class="pointille" data-action="ajouter-champ">+ Ajouter une info (porte, siège, tarif…)</button>
@@ -954,6 +1060,10 @@ function lireFormulaire() {
   b.d.adresse = v('adresse'); b.d.reference = v('reference'); b.d.telephone = v('telephone');
   if (v('qrcode') !== b.d.qrcode) { b.d.qrcode = v('qrcode'); b.d.qrformat = ''; }
   b.d.notes = f.elements.notes.value.trim();
+  b.d.prix = v('prix') === '' ? null : Number(v('prix').replace(',', '.'));
+  if (!Number.isFinite(b.d.prix)) b.d.prix = null;
+  b.d.devise = (v('devise') || 'EUR').toUpperCase();
+  b.d.recurrence = Number(v('recurrence')) || 0;
   const champs = {};
   Object.keys(b.d.champs).forEach((_, i) => { const k = v('ck' + i); if (k) champs[k] = v('cv' + i); });
   b.d.champs = champs;
@@ -1006,6 +1116,7 @@ const MODELES = {
   admin: ['Carte d’identité', 'Justificatif de domicile', 'Documents demandés', 'Numéro de dossier'],
   repas: ['Confirmer la réservation', 'Prévenir des allergies'],
   perso: ['Cadeau', 'Confirmer l’heure'],
+  echeance: ['Prendre rendez-vous pour le renouvellement', 'Photo d’identité', 'Ancien document', 'Paiement / timbre fiscal', 'Justificatif de domicile'],
   autre: []
 };
 const AJOUTS = {
@@ -1027,6 +1138,24 @@ function ouvrirPartir(c) {
       href="https://www.google.com/maps/dir/?api=1&destination=${dest}&travelmode=${m}">${svg(ico, typeDe(c.type).couleur, 22)}${esc(t)}${m === prefere ? '<small>Ton choix habituel</small>' : ''}</a>`).join('')}</div>
     <button class="bouton" data-ajout="fermer">Annuler</button></div>`;
   if (!f.open) f.showModal();
+}
+function ajouterSuggestion(b, liste, x) {
+  if (liste === 'checklist') { if (!b.d.checklist.some((c) => c.texte === x)) b.d.checklist.push({ texte: x, fait: false }); }
+  else if (!b.d[liste].includes(x)) b.d[liste].push(x);
+}
+// Prépare la carte suivante d'un rendez-vous récurrent (dentiste dans 6 mois…)
+function preparerReprise(c, mois) {
+  const d = new Date(c.debut);
+  const cible = new Date(d.getFullYear(), d.getMonth() + mois, d.getDate());
+  const b = carteVersBrouillon(c);
+  Object.assign(b, {
+    id: null, parent: null, titre: c.titre, dateDebut: ymd(cible), heureDebut: '', dateFin: '', heureFin: '',
+    rappels: [10080, 1440], pieces: [], incertains: ['heure_debut'], origineSuivi: c.id
+  });
+  b.d = { ...b.d, notes: `Date approximative : prendre rendez-vous${c.d.telephone ? ' au ' + c.d.telephone : ''}.`, idees: [], astuces: [], checklist: [], historique: [], qrcode: '', qrformat: '', reference: '', prix: null, suivi: '', suggestions: {}, recurrence: mois };
+  etat.brouillon = b; etat.scan = null; etat.vue = 'verifier';
+  afficher(); window.scrollTo(0, 0);
+  toast('Ajuste la date si tu as déjà le rendez-vous.');
 }
 async function recolorerTout() {
   if (DEMO) { toast('Pas en mode démo.'); return; }
@@ -1130,6 +1259,25 @@ app.addEventListener('click', async (e) => {
   else if (a === 'jour') { etat.jourChoisi = el.dataset.jour; afficher(); }
   else if (a === 'annee') { const y = el.dataset.annee; etat.anneesOuvertes = etat.anneesOuvertes.includes(y) ? etat.anneesOuvertes.filter((x) => x !== y) : [...etat.anneesOuvertes, y]; afficher(); }
   else if (a === 'recolorer') { await recolorerTout(); }
+  else if (a === 'suggestion') {
+    const liste = el.dataset.liste, i = Number(el.dataset.i);
+    await modifierCarte(etat.courante, (b) => {
+      const x = b.d.suggestions[liste][i];
+      ajouterSuggestion(b, liste, x);
+      b.d.suggestions[liste].splice(i, 1);
+      if (!b.d.suggestions[liste].length) delete b.d.suggestions[liste];
+    }, 'Suggestion ajoutée');
+  }
+  else if (a === 'suggestions-toutes') {
+    await modifierCarte(etat.courante, (b) => {
+      Object.entries(b.d.suggestions).forEach(([liste, xs]) => xs.forEach((x) => ajouterSuggestion(b, liste, x)));
+      b.d.suggestions = {};
+    }, 'Suggestions ajoutées');
+  }
+  else if (a === 'suggestions-ignorer') { await modifierCarte(etat.courante, (b) => { b.d.suggestions = {}; }, null); }
+  else if (a === 'reprendre') { preparerReprise(etat.cartes.find((x) => x.id === etat.courante), Number(el.dataset.mois)); }
+  else if (a === 'reprendre-non') { await modifierCarte(etat.courante, (b) => { b.d.suivi = 'non'; }, null); }
+  else if (a === 'budget-annee') { etat.anneeBudget += Number(el.dataset.sens); afficher(); }
   else if (a === 'partager') { partagerCarte(); }
   else if (a === 'edition') { etat.edition = !etat.edition; afficher(); }
   else if (a === 'installer') { if (invitationInstall) { invitationInstall.prompt(); const r = await invitationInstall.userChoice; if (r.outcome === 'accepted') invitationInstall = null; afficher(); } }
@@ -1237,6 +1385,7 @@ app.addEventListener('submit', async (e) => {
     etat.chargement = 'Enregistrement dans Google Agenda…'; afficher();
     try {
       const c = await sauver(b);
+      if (b.origineSuivi) await modifierCarte(b.origineSuivi, (o) => { o.d.suivi = c.id; }, 'Rendez-vous suivant créé');
       etat.courante = c.id; etat.vue = 'detail'; etat.brouillon = null; etat.scan = null;
       toast('Enregistré dans ton agenda ✓');
       if (etat.file.length) {
@@ -1257,11 +1406,13 @@ function donneesDemo() {
   const ev = (o) => versCarte({ ...construireEvenement({ rappels: [1440, 60], dateFin: '', heureFin: '', lieu: '', parent: null, ...o, d: { adresse: '', reference: '', telephone: '', qrcode: '', qrformat: '', notes: '', idees: [], astuces: [], checklist: [], champs: {}, historique: [{ date: j(-2), action: 'Créée par scan' }], ...o.d } }), id: o.id, htmlLink: 'https://calendar.google.com' });
   return [
     ev({ id: 'd1', type: 'sante', titre: 'Dentiste', dateDebut: j(4), heureDebut: '14:30', heureFin: '15:00', lieu: 'Cabinet dentaire', d: { adresse: '[Rue et numéro], [Ville]', notes: 'Apporter la carte d’identité.' } }),
-    ev({ id: 'd2', type: 'sortie', titre: 'Soirée jazz', dateDebut: j(22), heureDebut: '20:00', heureFin: '23:00', lieu: '[Nom de la salle]', d: { qrcode: 'TICKET-2027-AB12CD', champs: { Portes: '19:00', Bloc: 'B' } } }),
+    ev({ id: 'd2', type: 'sortie', titre: 'Soirée jazz', dateDebut: j(22), heureDebut: '20:00', heureFin: '23:00', lieu: '[Nom de la salle]', d: { qrcode: 'TICKET-2027-AB12CD', champs: { Portes: '19:00', Bloc: 'B' }, prix: 45, suggestions: { checklist: ['Billet sur le téléphone', 'Bouchons d’oreilles'], idees: ['Bar à cocktails avant le concert'], astuces: ['Les portes ouvrent 1 h avant : viens tôt pour une bonne place'] } } }),
     ev({ id: 'd3', type: 'voyage', titre: 'Vacances', dateDebut: j(40), dateFin: j(47), heureDebut: '', rappels: [10080, 1440], d: { idees: ['Coucher de soleil au point de vue'], astuces: ['Acheter la carte de transport à l’aéroport'], checklist: [{ texte: 'Passeport', fait: true }, { texte: 'Adaptateur prise', fait: false }, { texte: 'Crème solaire', fait: false }] } }),
-    ev({ id: 'd4', type: 'voyage', parent: 'd3', titre: 'Vol aller', dateDebut: j(40), heureDebut: '07:40', heureFin: '10:05', d: { qrcode: 'M1DUPONT/PIERRE EABC123', reference: 'ABC123' } }),
-    ev({ id: 'd6', type: 'sortie', titre: 'Cinéma', dateDebut: j(0), heureDebut: '21:00', heureFin: '23:15', lieu: '[Nom du cinéma]', d: { adresse: '[Adresse du cinéma]', qrcode: 'CINE-SALLE4-RANG-F12', champs: { Salle: '4', Siège: 'F12' } } }),
+    ev({ id: 'd4', type: 'voyage', parent: 'd3', titre: 'Vol aller', dateDebut: j(40), heureDebut: '07:40', heureFin: '10:05', d: { qrcode: 'M1DUPONT/PIERRE EABC123', reference: 'ABC123', prix: 189 } }),
+    ev({ id: 'd6', type: 'sortie', titre: 'Cinéma', dateDebut: j(0), heureDebut: '21:00', heureFin: '23:15', lieu: '[Nom du cinéma]', d: { adresse: '[Adresse du cinéma]', qrcode: 'CINE-SALLE4-RANG-F12', champs: { Salle: '4', Siège: 'F12' }, prix: 12.5 } }),
     ev({ id: 'd7', type: 'sante', titre: 'Kiné', dateDebut: j(-400), heureDebut: '09:00', lieu: '[Cabinet]' }),
+    ev({ id: 'd8', type: 'echeance', titre: 'Passeport expire', dateDebut: j(300), heureDebut: '', rappels: [40320, 10080], d: { notes: 'Prendre rendez-vous à la commune 2 mois avant.' } }),
+    ev({ id: 'd9', type: 'sante', titre: 'Dentiste (contrôle)', dateDebut: j(-12), heureDebut: '10:00', lieu: 'Cabinet dentaire', d: { recurrence: 6, telephone: '[Téléphone du cabinet]', prix: 35 } }),
     ev({ id: 'd5', type: 'repas', titre: 'Resto entre amis', dateDebut: j(-6), heureDebut: '19:30', lieu: '[Restaurant]' })
   ].sort((a, z) => a.debut.localeCompare(z.debut));
 }
