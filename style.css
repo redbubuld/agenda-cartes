@@ -350,3 +350,10 @@ dialog#feuille::backdrop { background: rgba(20,20,25,.45); }
 .visionneuse img { max-width: 100%; max-height: calc(100vh - 140px); object-fit: contain; border-radius: 12px; background: #fff; }
 .visionneuse-boutons { display: flex; gap: 10px; width: min(420px, 100%); }
 .visionneuse-boutons .bouton { flex: 1; }
+
+/* Garde-fou */
+.avertissements { background: var(--verif); color: var(--verif-texte); border: 2px solid var(--verif-bord); }
+.avert { display: flex; flex-direction: column; gap: 8px; font-size: 14px; font-weight: 600; line-height: 1.4; padding-top: 10px; border-top: 1px solid rgba(224,123,46,.3); }
+.avert:first-of-type { border-top: none; padding-top: 0; }
+.avertissements .puce { background: #fff; color: #1B1B1F; border-color: var(--verif-bord); white-space: normal; height: auto; min-height: 36px; padding: 6px 12px; }
+.avertissements .aide { color: var(--verif-texte); opacity: .85; }

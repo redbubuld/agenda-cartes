@@ -842,7 +842,9 @@ function cartesCandidates(b) {
 
 // ---------- Rendu des écrans ----------
 const app = $('#app');
+let dernierBrouillon = null;
 function afficher() {
+  if (etat.brouillon !== dernierBrouillon) { dernierBrouillon = etat.brouillon; etat.avertissements = null; }
   let html = '';
   if (etat.vue === 'liste') html = vueListe();
   else if (etat.vue === 'detail') html = vueDetail();
@@ -1399,6 +1401,7 @@ function vueVerifier() {
     <div class="entete" style="justify-content:flex-start"><button class="rond" data-action="annuler" aria-label="Fermer">${svg(ICO.fermer)}</button>
       <h1 class="titre-page">${b.id ? 'Modifier la carte' : 'Vérifier la carte'}</h1></div>
     ${b.id ? '' : resumeScan(etat.scan)}
+    ${blocAvertissements(etat.avertissements)}
     <form class="form" id="form-verifier">
       <div class="champ"><span class="lab">Type d’événement</span>
         <div class="puces-wrap">${Object.entries(TYPES).map(([k, t]) => `<button type="button" class="puce puce-type${k === b.type ? ' choisie' : ''}" data-action="type" data-type="${k}" style="${k === b.type ? `background:${t.couleur};border-color:${t.couleur}` : ''}"><span class="pastille" style="background:${k === b.type ? '#fff' : t.couleur}"></span>${esc(t.nom)}</button>`).join('')}</div></div>
@@ -1444,9 +1447,75 @@ function vueVerifier() {
         </div>
         <p class="aide">Proposé ${b.rappelRdv.delai} jours avant l’expiration${b.dateDebut ? ` (le ${esc(fmtJourLong.format(dateLocale(b.dateDebut)))})` : ''}. Une <b>tâche</b> est ajoutée à Google Tasks pour ce jour-là (elle reste à faire tant que tu ne l’as pas cochée), avec une <b>alerte à l’heure choisie</b>. Laisse l’heure vide si tu ne veux pas d’alerte. Quand tu auras le rendez-vous, scanne la confirmation depuis la carte de l’échéance.</p>
       </div>` : ''}
-      <button type="submit" class="bouton noir" style="min-height:54px;background:${T.couleur};border-color:${T.couleur}">${svg(ICO.coche, '#FFE08A', 20, 2.4)}Enregistrer dans l’agenda</button>
+      <button type="submit" class="bouton noir" style="min-height:54px;background:${T.couleur};border-color:${T.couleur}">${svg(ICO.coche, '#FFE08A', 20, 2.4)}${etat.avertissements && etat.avertissements.length ? 'Enregistrer quand même' : 'Enregistrer dans l’agenda'}</button>
       ${b.id ? '' : '<button type="button" class="bouton" data-action="scanner">Rescanner</button>'}
     </form>
+  </div>`;
+}
+// ---------- Garde-fou : vérifications avant d'enregistrer (aucun appel Gemini) ----------
+const DOC_IDENTITE = /passeport|identite|permis|sejour|visa/;
+function bornes(b) {
+  if (!b.dateDebut) return null;
+  if (!b.heureDebut) {
+    const d = dateLocale(b.dateDebut), f = dateLocale(b.dateFin && b.dateFin >= b.dateDebut ? b.dateFin : b.dateDebut);
+    f.setDate(f.getDate() + 1);
+    return { debut: d, fin: f, journee: true };
+  }
+  const d = new Date(`${b.dateDebut}T${b.heureDebut}:00`);
+  let f = b.heureFin ? new Date(`${b.dateFin || b.dateDebut}T${b.heureFin}:00`) : null;
+  if (!f || f <= d) { f = new Date(d); f.setHours(f.getHours() + 1); }
+  return { debut: d, fin: f, journee: false };
+}
+const heureTexte = (d) => `${d.getHours()} h${d.getMinutes() ? ' ' + pad(d.getMinutes()) : ''}`;
+function verifierCarte(b) {
+  const av = [];
+  const bo = bornes(b);
+  if (!bo) return av;
+  const aujourdhui = ymd(new Date());
+  const famille = new Set([b.id, b.parent, ...etat.cartes.filter((c) => b.id && c.parent === b.id).map((c) => c.id)].filter(Boolean));
+  // 1. Conflit d'horaires (seulement entre événements à heure précise)
+  if (!bo.journee && b.type !== 'echeance') {
+    etat.cartes.filter((c) => !famille.has(c.id) && !(b.parent && c.parent === b.parent) && !c.journee && c.type !== 'echeance' && !c.d.role
+      && new Date(c.debut) < bo.fin && new Date(c.fin) > bo.debut)
+      .slice(0, 2).forEach((c) => av.push({ texte: `Attention, tu as déjà « ${c.titre} » à ${heureTexte(new Date(c.debut))} ce jour-là.` }));
+  }
+  // 2. Document d'identité qui expire avant (ou pendant) un voyage
+  const docs = etat.cartes.filter((c) => c.type === 'echeance' && !c.parent && DOC_IDENTITE.test(normal(c.titre)));
+  const voyages = b.type === 'voyage' ? [{ titre: b.titre, debut: bo.debut, fin: new Date(bo.fin - 1), moi: true }]
+    : b.type === 'echeance' && DOC_IDENTITE.test(normal(b.titre))
+      ? etat.cartes.filter((c) => c.type === 'voyage' && !c.parent && joursAvant(new Date(c.fin)) >= 0).map((c) => ({ titre: c.titre, debut: new Date(c.debut), fin: new Date(c.fin) }))
+      : [];
+  const documents = b.type === 'echeance' && DOC_IDENTITE.test(normal(b.titre)) ? [{ titre: b.titre, expire: bo.debut, carte: null }] : docs.map((c) => ({ titre: c.titre, expire: new Date(c.debut), carte: c }));
+  voyages.forEach((v) => documents.forEach((d) => {
+    if (d.expire <= v.fin && joursAvant(d.expire) >= -365) {
+      const nomDoc = d.titre.replace(/\s*(expire|à refaire|à renouveler)\s*$/i, '');
+      const actions = d.carte && !d.carte.d.tache && !etat.cartes.some((e) => e.parent === d.carte.id && e.d.role === 'rdv')
+        ? [{ label: 'Créer la tâche « prendre rendez-vous »', action: 'gf-tache', id: d.carte.id }] : [];
+      av.push({ texte: `Ton voyage « ${v.titre} » part le ${fmtJourLong.format(v.debut)}, mais « ${nomDoc} » expire le ${fmtJourLong.format(d.expire)}.`, actions });
+    }
+  }));
+  // 3. Info importante manquante
+  const t = normal(b.titre);
+  if (b.type === 'voyage' && /\b(vol|flight|avion|train|eurostar|tgv|thalys|bus)\b/.test(t) && !b.d.reference) av.push({ texte: 'Aucune référence de réservation trouvée pour ce trajet.' });
+  if (b.type === 'sortie' && etat.scan && !b.d.qrcode) {
+    const actions = [{ label: 'Rescanner', action: 'gf-rescanner' }];
+    if (!reglages().garderScreen) actions.push({ label: 'Garder le screen d’origine', action: 'gf-garder' });
+    av.push({ texte: `Le code n’a pas été trouvé${reglages().garderScreen ? ' : le screen d’origine sera gardé dans Drive' : ' : veux-tu rescanner ou garder le screen d’origine'} ?`, actions });
+  }
+  if (['sante', 'admin', 'travail', 'repas', 'sport'].includes(b.type) && !b.lieu && !b.d.adresse && !/teams|zoom|meet|telephone|visio|en ligne/.test(normal(b.titre + ' ' + b.d.notes))) av.push({ texte: 'Pas de lieu ni d’adresse : l’itinéraire ne sera pas disponible.' });
+  // 4. Date ou heure bizarre
+  if (b.dateDebut < aujourdhui && !b.id) av.push({ texte: `Cette date est déjà passée (${fmtJourLong.format(dateLocale(b.dateDebut))}). Gemini s’est peut-être trompé d’année.`, actions: [{ label: `Mettre en ${dateLocale(b.dateDebut).getFullYear() + 1}`, action: 'gf-annee' }] });
+  if (joursAvant(bo.debut) > 730 && b.type !== 'echeance') av.push({ texte: `C’est dans plus de 2 ans (${fmtJourLong.format(bo.debut)}). La date est-elle juste ?` });
+  if (!bo.journee && bo.debut.getHours() < 6 && !['voyage', 'sortie'].includes(b.type)) av.push({ texte: `Un rendez-vous à ${heureTexte(bo.debut)} du matin ? Vérifie l’heure.`, actions: [{ label: `Passer à ${heureTexte(new Date(bo.debut.getTime() + 12 * 3600000))}`, action: 'gf-heure' }] });
+  if (bo.debut.getDay() === 0 && ['sante', 'admin', 'travail'].includes(b.type)) av.push({ texte: 'C’est un dimanche : vérifie la date, ces rendez-vous ont rarement lieu le week-end.' });
+  return av;
+}
+function blocAvertissements(av) {
+  if (!av || !av.length) return '';
+  return `<div class="bloc avertissements" id="avertissements" role="alert">
+    <div class="bloc-titre">${svg(ICO.etincelle, 'currentColor', 18)}À vérifier avant d’enregistrer</div>
+    ${av.map((a) => `<div class="avert"><span>${esc(a.texte)}</span>${(a.actions || []).length ? `<div class="puces-wrap">${a.actions.map((x) => `<button type="button" class="puce" data-action="${x.action}" ${x.id ? `data-id="${esc(x.id)}"` : ''}>${esc(x.label)}</button>`).join('')}</div>` : ''}</div>`).join('')}
+    <p class="aide">Corrige si besoin, puis touche « Enregistrer quand même ».</p>
   </div>`;
 }
 // Recopie le formulaire dans le brouillon (avant un nouveau rendu ou l'enregistrement)
@@ -1878,6 +1947,24 @@ app.addEventListener('click', async (e) => {
   else if (a === 'reprendre-non') { await modifierCarte(etat.courante, (b) => { b.d.suivi = 'non'; }, null); }
 
   else if (a === 'partager') { partagerCarte(); }
+  else if (a.startsWith('gf-')) {
+    lireFormulaire();
+    const b = etat.brouillon;
+    if (a === 'gf-annee') { const plus1 = (x) => (x ? ajouterJours(x, 0).replace(/^\d{4}/, (y) => String(Number(y) + 1)) : x); b.dateDebut = plus1(b.dateDebut); b.dateFin = plus1(b.dateFin); }
+    else if (a === 'gf-heure') {
+      const plus12 = (h) => { if (!h) return h; const [hh, mm] = h.split(':').map(Number); return `${pad((hh + 12) % 24)}:${pad(mm)}`; };
+      b.heureDebut = plus12(b.heureDebut); b.heureFin = plus12(b.heureFin);
+    }
+    else if (a === 'gf-tache') { const e = etat.cartes.find((x) => x.id === el.dataset.id); if (e) ouvrirFeuilleTache(e, false); return; }
+    else if (a === 'gf-rescanner') { lancerScan(etat.cibleScan); return; }
+    else if (a === 'gf-garder') {
+      stock.ecrire('reglages', { ...reglages(), garderScreen: true });
+      try { if (!DEMO) await connecterGoogle(); toast('Le screen d’origine sera gardé dans Google Drive ✓'); }
+      catch (err) { toast(err.message, 6000); }
+    }
+    etat.avertissements = verifierCarte(b);
+    afficher();
+  }
   else if (a === 'voir-piece') { const c = etat.cartes.find((x) => x.id === etat.courante); if (c) ouvrirPiece(c.pieces[Number(el.dataset.i)]); }
   else if (a === 'pas-annulation') { etat.scan.annulation = false; orienterScan(etat.scan.brouillon); afficher(); window.scrollTo(0, 0); }
   else if (a === 'reparer') { await modifierCarte(etat.courante, () => {}, 'Réparée depuis la copie de sécurité'); toast('Carte réparée ✓'); }
@@ -2041,6 +2128,16 @@ app.addEventListener('submit', async (e) => {
     lireFormulaire();
     const b = etat.brouillon;
     if (!b.titre || !b.dateDebut) { toast('Il faut au moins un titre et une date.'); return; }
+    if (!b.avertissementsVus) {
+      const av = verifierCarte(b);
+      b.avertissementsVus = true;
+      if (av.length) {
+        etat.avertissements = av; vibrer([10, 40, 10]); afficher();
+        const z = $('#avertissements'); if (z) z.scrollIntoView({ block: 'center', behavior: mouvementReduit() ? 'auto' : 'smooth' });
+        return;
+      }
+    }
+    etat.avertissements = null;
     trace(b, b.id ? (b.majParScan ? 'Mis à jour par scan' : 'Modifiée') : (etat.scan ? 'Créée par scan' : 'Créée'));
     etat.chargement = 'Enregistrement dans Google Agenda…'; afficher();
     try {
