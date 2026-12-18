@@ -335,12 +335,20 @@ function versCarte(ev) {
   let donnees = {};
   const desc = nettoyerHtml(ev.description || '');
   const i = desc.indexOf(SEPARATEUR);
+  let lisible = false;
   if (i >= 0) {
-    try { donnees = jsyaml.load(desc.slice(i + SEPARATEUR.length)) || {}; } catch { donnees = {}; }
+    try { donnees = jsyaml.load(desc.slice(i + SEPARATEUR.length)) || {}; lisible = typeof donnees === 'object' && !Array.isArray(donnees); } catch { donnees = {}; }
   }
-  if (typeof donnees !== 'object' || Array.isArray(donnees)) donnees = {};
+  if (!lisible) donnees = {};
+  // Description abîmée ou effacée dans Google Agenda : on reprend la copie cachée
+  let restauree = false;
+  if (!lisible || !donnees.type) {
+    const copie = lireCopieCachee(priv);
+    if (copie) { donnees = copie; restauree = true; }
+  }
   const journee = !!(ev.start && ev.start.date);
   return {
+    restauree,
     id: ev.id,
     parent: priv.parent || null,
     type: TYPES[donnees.type] ? donnees.type : (TYPES[priv.type] ? priv.type : 'autre'),
@@ -366,6 +374,7 @@ function versCarte(ev) {
       suivi: donnees.suivi || '',
       suggestions: nettoyerSuggestions(donnees.suggestions),
       role: donnees.role || '',
+      uid: donnees.uid || '',
       tache: donnees.tache && donnees.tache.id ? { id: String(donnees.tache.id), titre: String(donnees.tache.titre || ''), date: String(donnees.tache.date || ''), heure: String(donnees.tache.heure || ''), alerteId: String(donnees.tache.alerteId || '') } : null
     }
   };
@@ -402,6 +411,31 @@ function sansVide(o) {
   }
   return r;
 }
+function donneesCarte(b) {
+  const d = b.d;
+  const donnees = { type: b.type, ...d, historique: d.historique.slice(-20) };
+  if (d.prix === null || d.prix === undefined || d.prix === '') { delete donnees.prix; delete donnees.devise; }
+  if (!d.recurrence) delete donnees.recurrence;
+  if (!d.tache) delete donnees.tache;
+  return sansVide(donnees);
+}
+// Copie cachée des données dans l'événement (propriétés privées, par morceaux)
+const TAILLE_MORCEAU = 450;
+function copieCachee(b) {
+  const json = JSON.stringify(donneesCarte(b));
+  if (json.length > 24000) return {};
+  const props = {}; let n = 0;
+  for (let i = 0; i < json.length; i += TAILLE_MORCEAU) props['acd' + n++] = json.slice(i, i + TAILLE_MORCEAU);
+  props.acdn = String(n);
+  return props;
+}
+function lireCopieCachee(priv) {
+  const n = Number(priv.acdn);
+  if (!n) return null;
+  let json = '';
+  for (let i = 0; i < n; i++) { if (typeof priv['acd' + i] !== 'string') return null; json += priv['acd' + i]; }
+  try { const o = JSON.parse(json); return o && typeof o === 'object' ? o : null; } catch { return null; }
+}
 function construireDescription(b) {
   const d = b.d, l = [];
   if (d.adresse) l.push('📍 ' + d.adresse);
@@ -413,11 +447,7 @@ function construireDescription(b) {
   if (d.idees.length) { l.push('', 'À faire :'); d.idees.forEach((x) => l.push('• ' + x)); }
   if (d.astuces.length) { l.push('', 'Astuces :'); d.astuces.forEach((x) => l.push('💡 ' + x)); }
   if (d.checklist.length) { l.push('', 'Check-list :'); d.checklist.forEach((x) => l.push((x.fait ? '☑ ' : '☐ ') + x.texte)); }
-  const donnees = { type: b.type, ...d, historique: d.historique.slice(-20) };
-  if (d.prix === null || d.prix === undefined || d.prix === '') { delete donnees.prix; delete donnees.devise; }
-  if (!d.recurrence) delete donnees.recurrence;
-  if (!d.tache) delete donnees.tache;
-  const yaml = jsyaml.dump(sansVide(donnees), { lineWidth: -1 });
+  const yaml = jsyaml.dump(donneesCarte(b), { lineWidth: -1 });
   return `${typeDe(b.type).nom}\n${l.join('\n')}\n\n${SEPARATEUR}\n${yaml}`;
 }
 function heureFinParDefaut(date, heure) {
@@ -430,7 +460,7 @@ function construireEvenement(b) {
     summary: b.titre,
     location: b.lieu || '',
     description: construireDescription(b),
-    extendedProperties: { private: { agendaCartes: '1', type: b.type, parent: b.parent || '' } },
+    extendedProperties: { private: { agendaCartes: '1', type: b.type, parent: b.parent || '', ...copieCachee(b) } },
     ...(reglages().couleurs ? { colorId: COULEURS_GOOGLE[b.type] || null } : {}),
     reminders: { useDefault: false, overrides: [...new Set(b.rappels)].slice(0, 5).map((m) => ({ method: 'popup', minutes: m })) }
   };
@@ -548,6 +578,9 @@ async function lireCode(bitmap, canvas, ctx) {
 }
 async function analyserAvecGemini(base64, mime = 'image/jpeg', progres = null, nomFichier = '') {
   const { geminiKey, modele } = reglages();
+  if (DEMO && !geminiKey && /annulation/i.test(nomFichier)) {
+    return { annulation: true, titre: 'Soirée jazz', type: 'sortie', date_debut: ajouterJours(ymd(new Date()), 22), heure_debut: '20:00', lieu: null, reference: null, incertains: [], champs: {}, suggestions: {} };
+  }
   if (DEMO && !geminiKey && /passeport/i.test(nomFichier)) {
     if (progres) { progres('{"titre": "Passeport expire", "type": "echeance", "date_debut": "' + ajouterJours(ymd(new Date()), 150) + '"'); await new Promise((ok) => setTimeout(ok, 400)); }
     return { titre: 'Passeport expire', type: 'echeance', date_debut: ajouterJours(ymd(new Date()), 150), heure_debut: null, date_fin: null, heure_fin: null,
@@ -581,6 +614,7 @@ Aujourd'hui nous sommes le ${ymd(new Date())}. Réponds UNIQUEMENT avec un objet
 - recurrence_mois : si c'est un rendez-vous qui revient en général (dentiste 6, contrôle médical 12, coiffeur 2…), le nombre de mois habituel, sinon null
 - suggestions : objet avec jusqu'à 3 "astuces" utiles, jusqu'à 5 éléments de "checklist" à préparer, et jusqu'à 3 "idees" d'activités à faire sur place ou autour (listes de phrases courtes en français, adaptées à CET événement ; listes vides si rien de pertinent)
 - incertains : liste des clés que tu as dû deviner ou qui sont mal lisibles
+- annulation : true si l'image annonce l'ANNULATION d'un rendez-vous, d'une réservation ou d'un événement (dans ce cas, remplis titre, date, heure, lieu et référence de ce qui est annulé), sinon false
 ÉCHÉANCES : si l'image est un document avec une date d'expiration ou de fin (passeport, carte d'identité, permis, carte de séjour, assurance, contrôle technique, abonnement, garantie, contrat), mets type "echeance", date_debut = la date d'expiration, heure_debut = null, et un titre comme "Passeport expire" ou "Contrôle technique à refaire". Pour un ticket de caisse, la date de fin de garantie si elle est indiquée.
 Pour une échéance, ajoute aussi : delai_rdv_jours = combien de jours AVANT l'expiration il est prudent de prendre rendez-vous pour le renouvellement (ex. passeport 75, carte d'identité 45, permis 45, contrôle technique 30, assurance ou abonnement 30), et demarche = où et comment renouveler, en une phrase courte (ex. "Renouvellement à la commune, sur rendez-vous"). Sinon mets ces deux clés à null.
 CONFIDENTIALITÉ : ne recopie JAMAIS le numéro d'un document d'identité, d'un permis, d'une carte bancaire ou d'un compte (mets null à la place).
@@ -666,11 +700,9 @@ async function traiterImage(fichier) {
       b.rappelRdv = rappelRdvParDefaut(b, Number(ia.delai_rdv_jours) || 60);
     }
     etat.scan = { brouillon: b, apercu: img.apercu, pdf: !!img.pdf, code, nbInfos, rang: etat.fileTotal > 1 ? `${n} / ${etat.fileTotal}` : '' };
-    // Cartes auxquelles ce scan pourrait se rattacher
-    const candidats = cartesCandidates(b);
     etat.chargement = null; etat.lecture = null;
-    if (candidats.length || etat.cibleScan) { etat.vue = 'rattacher'; }
-    else { etat.brouillon = b; etat.vue = 'verifier'; }
+    if (ia.annulation === true) { etat.scan.annulation = true; etat.vue = 'annulation'; }
+    else orienterScan(b);
   } catch (e) {
     etat.chargement = null; etat.lecture = null;
     toast(e.message, 7000);
@@ -682,9 +714,41 @@ async function traiterImage(fichier) {
 // Passe au screen suivant quand on en a choisi plusieurs
 function suivantDansFile() {
   const f = etat.file.shift();
+  if (f && f.ics) {
+    const n = etat.fileTotal - etat.file.length;
+    etat.scan = { brouillon: f.ics, apercu: '', ics: true, code: null, nbInfos: [f.ics.titre, f.ics.dateDebut, f.ics.heureDebut, f.ics.lieu, f.ics.d.notes].filter(Boolean).length, rang: etat.fileTotal > 1 ? `${n} / ${etat.fileTotal}` : '' };
+    orienterScan(f.ics); afficher(); window.scrollTo(0, 0);
+    return true;
+  }
   if (f) { traiterImage(f); return true; }
   etat.fileTotal = 0;
   return false;
+}
+// Après un scan (ou une invitation .ics) : doublon ? carte proche ? sinon vérification
+function orienterScan(b) {
+  const doublon = trouverDoublon(b);
+  if (doublon) { etat.scan.doublon = doublon.id; etat.vue = 'rattacher'; return; }
+  if (cartesCandidates(b).length || etat.cibleScan) etat.vue = 'rattacher';
+  else { etat.brouillon = b; etat.vue = 'verifier'; }
+}
+const normal = (t) => String(t || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
+function trouverDoublon(b) {
+  const ref = normal(b.d.reference), qr = b.d.qrcode, uid = b.d.uid;
+  return etat.cartes.find((c) => (ref && ref.length >= 4 && normal(c.d.reference) === ref) || (qr && qr.length >= 6 && c.d.qrcode === qr) || (uid && c.d.uid === uid)) || null;
+}
+// Cartes qui ressemblent le plus à un e-mail d'annulation
+function cartesAnnulables(b) {
+  const mots = new Set(normal(b.titre).split(' ').filter((m) => m.length > 2));
+  return etat.cartes.map((c) => {
+    let score = 0;
+    if (b.d.reference && normal(c.d.reference) === normal(b.d.reference)) score += 10;
+    if (b.d.qrcode && c.d.qrcode === b.d.qrcode) score += 10;
+    if (b.dateDebut && ymd(new Date(c.debut)) === b.dateDebut) score += 4;
+    if (b.heureDebut && !c.journee && hm(new Date(c.debut)) === b.heureDebut) score += 2;
+    score += normal(c.titre).split(' ').filter((m) => mots.has(m)).length * 2;
+    if (b.lieu && normal(c.lieu) && normal(c.lieu) === normal(b.lieu)) score += 2;
+    return { c, score };
+  }).filter((x) => x.score >= 3 && joursAvant(new Date(x.c.fin)) >= -1).sort((a, z) => z.score - a.score).map((x) => x.c);
 }
 function cartesCandidates(b) {
   const parents = etat.cartes.filter((c) => !c.parent);
@@ -702,11 +766,17 @@ function afficher() {
   if (etat.vue === 'liste') html = vueListe();
   else if (etat.vue === 'detail') html = vueDetail();
   else if (etat.vue === 'rattacher') html = vueRattacher();
+  else if (etat.vue === 'annulation') html = vueAnnulation();
   else if (etat.vue === 'verifier') html = vueVerifier();
   else if (etat.vue === 'reglages') html = vueReglages();
   app.innerHTML = html;
   majChargement();
   appliquerTeinte();
+  if (etat.vue === 'liste' && etat.nouvelle) {
+    const el = app.querySelector('.carte.arrivee');
+    if (el) setTimeout(() => el.scrollIntoView({ block: 'center', behavior: mouvementReduit() ? 'auto' : 'smooth' }), 120);
+    setTimeout(() => { etat.nouvelle = null; }, 2000);
+  }
   document.querySelectorAll('.qr-auto').forEach((z) => dessinerQR(z));
   if (etat.vue === 'detail') activerGlisser();
 }
@@ -728,12 +798,18 @@ function vueCarte(c) {
   const ajouts = enfants + c.d.idees.length + c.d.astuces.length + c.d.checklist.length;
   const badges = [];
   if (!passee && c.rappels.length) badges.push(`<span class="badge jaune">Rappel ${esc(nomRappel(Math.max(...c.rappels)).toLowerCase())}</span>`);
-  if (!passee) badges.push(`<span class="badge b-dans">${esc(texteDans(n))}</span>`);
+  const minutes = (new Date(c.debut) - Date.now()) / 60000;
+  const bientot = !c.journee && minutes > 0 && minutes <= 60;
+  const enCours = !c.journee && minutes <= 0 && new Date(c.fin) > new Date();
+  if (bientot) badges.push(`<span class="badge jaune b-dans"><i class="pulse" aria-hidden="true"></i>Dans ${Math.ceil(minutes)} min</span>`);
+  else if (enCours) badges.push(`<span class="badge b-dans"><i class="pulse fixe" aria-hidden="true"></i>En cours</span>`);
+  else if (!passee) badges.push(`<span class="badge b-dans">${esc(texteDans(n))}</span>`);
   if (c.d.qrcode) badges.push('<span class="badge">Code</span>');
   if (ajouts) badges.push(`<span class="badge">${ajouts} ajout${ajouts > 1 ? 's' : ''}</span>`);
   const ticket = c.type === 'sortie' || c.type === 'voyage';
-  return `<button class="carte${passee ? ' passee' : ''}${ticket ? ' ticket' : ''}" style="background:${T.couleur};view-transition-name:${nomTransition(c.id)}" data-action="ouvrir" data-id="${esc(c.id)}">
+  return `<button class="carte${passee ? ' passee' : ''}${ticket ? ' ticket' : ''}${etat.nouvelle === c.id ? ' arrivee' : ''}" style="background:${T.couleur};view-transition-name:${nomTransition(c.id)}" data-action="ouvrir" data-id="${esc(c.id)}">
     ${motif(c.type, 150, c.titre)}
+    ${etat.nouvelle === c.id ? '<span class="eclat" aria-hidden="true"></span>' : ''}
     <span class="haut"><span class="ico">${svg(T.icone, '#fff', 22)}</span>
       <span style="display:flex;flex-direction:column;min-width:0"><span class="type">${esc(T.nom)}</span><span class="nom">${esc(c.titre)}</span></span></span>
     ${ticket ? '<span class="ticket-sep" aria-hidden="true"><i class="g"></i><i class="d"></i></span>' : ''}
@@ -751,7 +827,8 @@ function vueCarteJourJ(c) {
   const avant = !c.journee && deb > new Date();
   const tete = `<span class="type">${esc(T.nom)}${parent ? ` · ${esc(parent.titre)}` : ''}</span>
       <span class="nom">${esc(c.titre)}</span>
-      <span class="quand">${c.journee ? esc(quandTexte(c)) : `${avant ? 'À' : 'Depuis'} ${hm(deb)}`}${c.lieu ? ` · ${esc(c.lieu)}` : ''}</span>`;
+      <span class="quand">${c.journee ? esc(quandTexte(c)) : `${avant ? 'À' : 'Depuis'} ${hm(deb)}`}${c.lieu ? ` · ${esc(c.lieu)}` : ''}</span>
+      ${avant && (deb - Date.now()) <= 3600000 ? `<span class="badge jaune b-dans" style="align-self:flex-start;margin-top:6px"><i class="pulse" aria-hidden="true"></i>Dans ${Math.ceil((deb - Date.now()) / 60000)} min</span>` : ''}`;
   const partir = c.lieu || c.d.adresse ? `<button class="bouton jourj-partir" data-action="partir" data-id="${esc(c.id)}">${svg(ICO.itineraire, 'currentColor', 18)}Partir</button>` : '';
   const details = `<button class="bouton jourj-partir" data-action="ouvrir" data-id="${esc(c.id)}">Détails</button>`;
   if (!c.d.qrcode) {
@@ -814,7 +891,7 @@ function vueCarteCompacte(c, rang) {
   const T = typeDe(c.type);
   const n = joursAvant(new Date(c.debut));
   const retrait = Math.min(rang, 3) * 5;
-  return `<button class="carte compacte" style="background:${T.couleur};view-transition-name:${nomTransition(c.id)};z-index:${100 - rang};margin-left:${retrait}px;margin-right:${retrait}px;width:calc(100% - ${retrait * 2}px)" data-action="ouvrir" data-id="${esc(c.id)}">
+  return `<button class="carte compacte${etat.nouvelle === c.id ? ' arrivee' : ''}" style="background:${T.couleur};view-transition-name:${nomTransition(c.id)};z-index:${100 - rang};margin-left:${retrait}px;margin-right:${retrait}px;width:calc(100% - ${retrait * 2}px)" data-action="ouvrir" data-id="${esc(c.id)}">
     ${motif(c.type, 110, c.titre)}
     <span class="ligne-compacte"><span class="ico">${svg(T.icone, '#fff', 20)}</span>
       <span class="txt"><span class="nom">${esc(c.titre)}</span><span class="quand-c">${esc(quandTexte(c))}</span></span>
@@ -1017,12 +1094,14 @@ function vueDetail() {
   blocs.push(`<div class="boutons">
     ${lienCarte ? `<button class="bouton noir" data-action="partir" data-id="${esc(c.id)}">${svg(ICO.itineraire, '#fff', 18)}Partir maintenant</button>` : ''}
     <button class="bouton" data-action="partager">${svg(ICO.partager, 'currentColor', 18)}Partager</button>
+    ${joursAvant(new Date(c.debut)) >= 0 && !c.journee && c.type !== 'echeance' && !c.d.role ? `<button class="bouton" data-action="reporter">${svg(ICO.agenda, 'currentColor', 18)}Reporter</button>` : ''}
     ${c.lien ? `<a class="bouton" href="${esc(c.lien)}" target="_blank" rel="noopener">${svg(ICO.agenda, 'currentColor', 18)}Google Agenda</a>` : ''}
   </div>`);
   if (d.historique.length) {
     blocs.push(`<p class="histo"><b>Historique</b><br>${d.historique.slice(-8).reverse().map((h) => `${esc(fmtCourt.format(dateLocale(String(h.date))))} · ${esc(h.action)}`).join('<br>')}</p>`);
   }
   if (blocRenouvellement) blocs.unshift(blocRenouvellement);
+  if (c.restauree) blocs.unshift(`<div class="bandeau">${svg(ICO.etincelle, '#B08A00')}<span>Les infos de cette carte avaient été abîmées dans Google Agenda. Elles ont été retrouvées grâce à la copie de sécurité.</span><button class="puce active" data-action="reparer">Réparer</button></div>`);
   if (etat.edition) {
     blocs.unshift(`<div class="bloc" style="border:2px dashed ${T.couleur}">
       <div class="bloc-titre">${svg(ICO.modifier, T.couleur, 18)}Mode édition</div>
@@ -1110,16 +1189,37 @@ function dessinerQR(zone = $('#zone-qr')) {
   } catch { zone.textContent = 'Code trop long pour être affiché en QR.'; }
 }
 
+function vueAnnulation() {
+  const s = etat.scan, b = s.brouillon;
+  const trouvees = cartesAnnulables(b);
+  const autres = etat.cartes.filter((c) => !trouvees.includes(c) && joursAvant(new Date(c.fin)) >= -1);
+  return `<div class="page">
+    <div class="entete" style="justify-content:flex-start"><button class="rond" data-action="annuler" aria-label="Fermer">${svg(ICO.fermer)}</button><h1 class="titre-page">Annulation</h1></div>
+    ${resumeScan(s)}
+    <div class="bandeau alerte-doublon">${svg(ICO.poubelle, '#A3261E')}<span>Ce screen ressemble à une <b>annulation</b>${b.titre ? ` : « ${esc(b.titre)} »` : ''}.</span></div>
+    <form class="form" id="form-annulation">
+      ${trouvees.length ? `<span class="section-titre">Carte concernée</span>
+        ${trouvees.slice(0, 3).map((c, i) => `<label class="choix"><input type="radio" name="carte" value="${esc(c.id)}" ${i === 0 ? 'checked' : ''}><span><b>${esc(c.titre)}</b>${esc(quandTexte(c))}${c.lieu ? ' · ' + esc(c.lieu) : ''}</span></label>`).join('')}`
+        : '<p class="aide">Je n’ai pas trouvé la carte correspondante. Choisis-la dans la liste :</p>'}
+      <div class="champ"><label for="a-autre">${trouvees.length ? 'Ou une autre carte' : 'Carte à annuler'}</label>
+        <select id="a-autre" name="autre"><option value="">—</option>${[...trouvees.slice(3), ...autres].map((c) => `<option value="${esc(c.id)}">${esc(c.titre)} — ${esc(quandTexte(c))}</option>`).join('')}</select></div>
+      <button type="submit" class="bouton noir" style="min-height:54px;background:#A3261E;border-color:#A3261E">${svg(ICO.poubelle, '#fff', 18)}Supprimer la carte annulée</button>
+      <button type="button" class="bouton" data-action="pas-annulation">Ce n’est pas une annulation</button>
+    </form>
+  </div>`;
+}
 function vueRattacher() {
   const s = etat.scan, b = s.brouillon;
-  const candidats = cartesCandidates(b);
-  const autres = etat.cartes.filter((c) => !c.parent && !candidats.includes(c) && joursAvant(new Date(c.fin)) >= -30);
-  const defaut = etat.cibleScan || (candidats[0] && candidats[0].id) || '';
+  const doublon = s.doublon ? etat.cartes.find((c) => c.id === s.doublon) : null;
+  const candidats = [...(doublon ? [doublon] : []), ...cartesCandidates(b).filter((c) => c !== doublon)];
+  const autres = etat.cartes.filter((c) => !candidats.includes(c) && (!c.parent || c === doublon) && joursAvant(new Date(c.fin)) >= -30);
+  const defaut = (doublon && doublon.id) || etat.cibleScan || (candidats[0] && candidats[0].id) || '';
   const premiere = etat.cartes.find((c) => c.id === defaut);
   return `<div class="page">
     <div class="entete" style="justify-content:flex-start"><button class="rond" data-action="annuler" aria-label="Fermer">${svg(ICO.fermer)}</button><h1 class="titre-page">Nouveau scan</h1></div>
     ${resumeScan(s)}
-    ${premiere && candidats.includes(premiere) && !etat.cibleScan ? `<div class="carte" style="background:${typeDe(premiere.type).couleur}">${motif(premiere.type, 120, premiere.titre)}
+    ${doublon ? `<div class="bandeau alerte-doublon">${svg(ICO.etincelle, '#B08A00')}<span><b>Déjà dans ton agenda :</b> « ${esc(doublon.titre)} » (${esc(quandTexte(doublon))}) a la même ${b.d.reference && normal(doublon.d.reference) === normal(b.d.reference) ? 'référence' : 'réservation'}.</span></div>` : ''}
+    ${!doublon && premiere && candidats.includes(premiere) && !etat.cibleScan ? `<div class="carte" style="background:${typeDe(premiere.type).couleur}">${motif(premiere.type, 120, premiere.titre)}
       <span class="type" style="display:flex;gap:8px;align-items:center;position:relative">${svg(ICO.etincelle, '#FFE08A', 18)}Ça tombe pendant une de tes cartes</span>
       <span class="nom" style="position:relative">${esc(premiere.titre)} · ${esc(quandTexte(premiere))}</span></div>` : ''}
     <form class="form" id="form-rattacher">
@@ -1128,8 +1228,11 @@ function vueRattacher() {
           ${[...candidats, ...autres].map((c) => `<option value="${esc(c.id)}" ${c.id === defaut ? 'selected' : ''}>${esc(c.titre)} — ${esc(quandTexte(c))}</option>`).join('')}
         </select></div>
       <span class="section-titre">Que faire de ce scan ?</span>
-      <label class="choix"><input type="radio" name="mode" value="enfant" checked><span><b>Ajouter à cette carte</b>Rangé dans « Réservations », avec son propre rappel</span></label>
-      <label class="choix"><input type="radio" name="mode" value="maj"><span><b>Mettre à jour une info</b>Ex. nouvel horaire, changement d’adresse</span></label>
+      ${doublon ? `<label class="choix"><input type="radio" name="mode" value="maj" checked><span><b>Mettre à jour la carte existante</b>Recommandé : pas de doublon dans ton agenda</span></label>
+      <label class="choix"><input type="radio" name="mode" value="ignorer"><span><b>Ne rien faire</b>C’est exactement la même, on oublie ce scan</span></label>
+      <label class="choix"><input type="radio" name="mode" value="enfant"><span><b>Ajouter à cette carte</b>Rangé dans « Réservations »</span></label>`
+      : `<label class="choix"><input type="radio" name="mode" value="enfant" checked><span><b>Ajouter à cette carte</b>Rangé dans « Réservations », avec son propre rappel</span></label>
+      <label class="choix"><input type="radio" name="mode" value="maj"><span><b>Mettre à jour une info</b>Ex. nouvel horaire, changement d’adresse</span></label>`}
       <label class="choix"><input type="radio" name="mode" value="nouvelle"><span><b>Créer une nouvelle carte</b>Événement séparé, sans lien</span></label>
       <button type="submit" class="bouton noir" style="min-height:54px">Continuer → vérifier les infos</button>
     </form>
@@ -1138,7 +1241,9 @@ function vueRattacher() {
 function resumeScan(s) {
   if (!s) return '';
   const nb = s.brouillon.incertains.length;
-  const vignette = s.pdf
+  const vignette = s.ics
+    ? `<div class="vignette-pdf">${svg(ICO.agenda, 'currentColor', 28)}<b>.ics</b></div>`
+    : s.pdf
     ? `<div class="vignette-pdf">${svg(ICO.note, 'currentColor', 28)}<b>PDF</b></div>`
     : `<img src="${esc(s.apercu)}" alt="Ton screen">`;
   return `<div class="resume-scan">${vignette}
@@ -1244,6 +1349,7 @@ function vueReglages() {
         <p class="aide">Dans Google Cloud, l’origine autorisée à indiquer est :<br><b>${esc(url)}</b></p>
         <div class="champ"><label for="g-agenda">Agenda à utiliser</label><input id="g-agenda" name="agenda" value="${esc(r.agenda)}" placeholder="primary"></div>
         <p class="aide">« primary » = ton agenda principal. Tu peux mettre l’identifiant d’un autre agenda.</p>
+        <div class="champ"><label for="g-nom">Ton prénom (pour signer les messages)</label><input id="g-nom" name="nom" value="${esc(r.nom || '')}" autocomplete="given-name"></div>
         <div class="champ"><label for="g-heure">Heure des alertes « prendre rendez-vous »</label><input id="g-heure" name="heureAlerte" type="time" value="${esc(r.heureAlerte || '09:00')}"></div>
         <label class="coche"><input type="checkbox" name="couleurs" ${r.couleurs ? 'checked' : ''}><span>Colorer les événements selon leur type</span></label>
         ${r.couleurs && !DEMO ? '<button type="button" class="pointille" data-action="recolorer">Appliquer les couleurs aux cartes existantes</button>' : ''}
@@ -1265,6 +1371,11 @@ function vueReglages() {
         <label class="coche"><input type="checkbox" name="pile" ${r.pile ? 'checked' : ''}><span>Empiler les cartes à venir (style Google Wallet)</span></label>
         <label class="coche"><input type="checkbox" name="teinte" ${r.teinte ? 'checked' : ''}><span>Teinter le fond selon la prochaine carte</span></label>
         <label class="coche"><input type="checkbox" name="compact" ${r.compact ? 'checked' : ''}><span>Mode compact (plus de cartes à l’écran)</span></label>
+      </div>
+      <div class="bloc">
+        <div class="bloc-titre">${svg(ICO.note, 'currentColor', 18)}Sauvegarde</div>
+        <p class="aide">Télécharge toutes tes cartes dans un fichier, au cas où. Chaque carte garde aussi une copie de sécurité cachée dans son événement Google Agenda.</p>
+        <button type="button" class="bouton" data-action="exporter">Exporter toutes mes cartes</button>
       </div>
       ${blocInstallation(false)}
       <button type="submit" class="bouton noir" style="min-height:54px">Enregistrer les réglages</button>
@@ -1383,6 +1494,45 @@ function ouvrirFeuilleTache(e, changer) {
   });
   if (!f.open) f.showModal();
 }
+function exporterCartes() {
+  const contenu = {
+    application: 'Agenda Cartes', exporte_le: new Date().toISOString(), nombre: etat.cartes.length,
+    cartes: etat.cartes.map((c) => ({ id: c.id, parent: c.parent, type: c.type, titre: c.titre, lieu: c.lieu, debut: c.debut, fin: c.fin, journee: c.journee, rappels: c.rappels, lien: c.lien, ...c.d }))
+  };
+  const blob = new Blob([JSON.stringify(contenu, null, 2)], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `agenda-cartes-sauvegarde-${ymd(new Date())}.json`;
+  a.click();
+  toast(`${etat.cartes.length} cartes exportées ✓`);
+}
+function messageReport(c) {
+  const d0 = new Date(c.debut);
+  const heure = `${d0.getHours()} h${d0.getMinutes() ? ' ' + pad(d0.getMinutes()) : ''}`;
+  const quand = c.journee ? fmtJourLong.format(d0) : `${fmtJourLong.format(d0)} à ${heure}`;
+  const nom = reglages().nom;
+  return `Bonjour,\n\nJe dois malheureusement reporter mon rendez-vous du ${quand}${c.d.reference ? ` (réf. ${c.d.reference})` : ''}. Serait-il possible de me proposer une autre date ?\n\nMerci d’avance${nom ? ',\n' + nom : '.'}`;
+}
+function ouvrirReporter(c) {
+  if (!c) return;
+  const msg = messageReport(c);
+  const tel = (c.d.telephone || '').replace(/[^\d+]/g, '');
+  const mail = Object.values(c.d.champs || {}).find((v) => /@/.test(String(v))) || '';
+  const sujet = `Report du rendez-vous du ${fmtCourt.format(new Date(c.debut))}`;
+  const f = $('#feuille');
+  f.innerHTML = `<div style="display:flex;flex-direction:column;gap:14px">
+    <h2 style="font-size:20px;font-weight:800">Reporter « ${esc(c.titre)} »</h2>
+    <div class="champ"><label for="r-msg">Message (modifiable)</label><textarea id="r-msg" rows="7">${esc(msg)}</textarea></div>
+    <div class="feuille-grille">
+      ${tel ? `<button class="feuille-choix" data-report="sms" data-tel="${esc(tel)}">${svg(ICO.note, typeDe(c.type).couleur, 22)}SMS<small>${esc(c.d.telephone)}</small></button>
+      <a class="feuille-choix" style="text-decoration:none;color:inherit" href="tel:${esc(tel)}" data-ajout="fermer">${svg(ICO.tel, typeDe(c.type).couleur, 22)}Appeler<small>${esc(c.d.telephone)}</small></a>` : ''}
+      <button class="feuille-choix" data-report="mail" data-mail="${esc(mail)}" data-sujet="${esc(sujet)}">${svg(ICO.lien, typeDe(c.type).couleur, 22)}E-mail<small>${mail ? esc(mail) : 'Choisis le destinataire'}</small></button>
+      <button class="feuille-choix" data-report="copier">${svg(ICO.liste, typeDe(c.type).couleur, 22)}Copier<small>Pour WhatsApp, Messenger…</small></button>
+    </div>
+    <p class="aide">Quand tu as la nouvelle date, modifie la carte ou scanne la nouvelle confirmation : l’app reconnaîtra la réservation et proposera de la mettre à jour.</p>
+    <button class="bouton" data-ajout="fermer">Fermer</button></div>`;
+  if (!f.open) f.showModal();
+}
 async function recolorerTout() {
   if (DEMO) { toast('Pas en mode démo.'); return; }
   const cartes = etat.cartes.filter((c) => COULEURS_GOOGLE[c.type]);
@@ -1435,6 +1585,15 @@ $('#feuille').addEventListener('click', (e) => {
     (sug.dataset.suggestion === '*' ? [...f.querySelectorAll('[data-suggestion]')] : [sug]).forEach((b) => b.remove());
     return;
   }
+  const rep = e.target.closest('[data-report]');
+  if (rep) {
+    const msg = $('#r-msg').value;
+    if (rep.dataset.report === 'sms') location.href = `sms:${rep.dataset.tel}?body=${encodeURIComponent(msg)}`;
+    else if (rep.dataset.report === 'mail') location.href = `mailto:${rep.dataset.mail}?subject=${encodeURIComponent(rep.dataset.sujet)}&body=${encodeURIComponent(msg)}`;
+    else { navigator.clipboard.writeText(msg).then(() => toast('Message copié ✓')).catch(() => toast('Copie impossible')); }
+    f.close();
+    return;
+  }
   const btn = e.target.closest('[data-ajout]');
   if (!btn) return;
   if (btn.dataset.ajout === 'fermer') f.close(); else ouvrirFeuille(btn.dataset.ajout);
@@ -1464,11 +1623,71 @@ function lancerScan(cible = null) {
   input.click();
 }
 $('#fichier').addEventListener('change', (e) => { lancerFile([...e.target.files]); });
-function lancerFile(fichiers) {
-  fichiers = fichiers.filter((f) => f && (f.type.startsWith('image/') || f.type === 'application/pdf'));
-  if (!fichiers.length) return;
-  etat.file = fichiers; etat.fileTotal = fichiers.length;
+const estIcs = (f) => f && (f.type === 'text/calendar' || /\.ics$/i.test(f.name || ''));
+async function lancerFile(fichiers) {
+  const liste = [];
+  for (const f of fichiers) {
+    if (!f) continue;
+    if (estIcs(f)) {
+      try { lireIcs(await f.text()).forEach((b) => liste.push({ ics: b })); }
+      catch { toast('Ce fichier d’invitation est illisible.'); }
+    } else if (f.type.startsWith('image/') || f.type === 'application/pdf') liste.push(f);
+  }
+  if (!liste.length) { toast('Aucun événement trouvé dans ce fichier.'); return; }
+  etat.file = liste; etat.fileTotal = liste.length;
   suivantDansFile();
+}
+// Lecture d'un fichier d'invitation (.ics), sans appel à Gemini
+function lireIcs(texte) {
+  const lignes = texte.replace(/\r\n[ \t]/g, '').replace(/\n[ \t]/g, '').split(/\r?\n/);
+  const evs = []; let cur = null;
+  const val = (v) => v.replace(/\\n/gi, '\n').replace(/\\([,;\\])/g, '$1').trim();
+  for (const l of lignes) {
+    if (l === 'BEGIN:VEVENT') cur = {};
+    else if (l === 'END:VEVENT') { if (cur) evs.push(cur); cur = null; }
+    else if (cur) {
+      const i = l.indexOf(':'); if (i < 0) continue;
+      const [nom, ...params] = l.slice(0, i).split(';');
+      cur[nom.toUpperCase()] = { v: l.slice(i + 1), p: params.join(';') };
+    }
+  }
+  const date = (o) => {
+    if (!o) return null;
+    const m = o.v.match(/^(\d{4})(\d{2})(\d{2})(?:T(\d{2})(\d{2})(\d{2})?(Z)?)?/);
+    if (!m) return null;
+    if (!m[4]) return { date: `${m[1]}-${m[2]}-${m[3]}`, heure: '' };
+    const d = m[7] ? new Date(Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5])) : new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5]);
+    return { date: ymd(d), heure: hm(d) };
+  };
+  return evs.map((e) => {
+    const titre = e.SUMMARY ? val(e.SUMMARY.v) : 'Invitation';
+    const deb = date(e.DTSTART), fin = date(e.DTEND);
+    const desc = e.DESCRIPTION ? val(e.DESCRIPTION.v) : '';
+    const lieu = e.LOCATION ? val(e.LOCATION.v) : '';
+    const type = deviner(titre + ' ' + desc + ' ' + lieu);
+    const b = brouillonVide(null, type);
+    Object.assign(b, {
+      titre, lieu: lieu.split(',')[0] || '', dateDebut: deb ? deb.date : '', heureDebut: deb ? deb.heure : '',
+      dateFin: fin && deb && !deb.heure ? (ajouterJours(fin.date, -1) !== deb.date ? ajouterJours(fin.date, -1) : '') : (fin && fin.date !== (deb && deb.date) ? fin.date : ''),
+      heureFin: fin ? fin.heure : '', rappels: [...typeDe(type).rappels], incertains: deb ? [] : ['date_debut']
+    });
+    b.d.adresse = lieu.includes(',') ? lieu : '';
+    b.d.notes = desc.slice(0, 600);
+    b.d.uid = e.UID ? val(e.UID.v) : '';
+    if (e.URL) b.d.champs.Lien = val(e.URL.v);
+    return b;
+  });
+}
+function deviner(t) {
+  t = normal(t);
+  if (/restaurant|resto|table|brunch|diner|dejeuner/.test(t)) return 'repas';
+  if (/concert|theatre|cinema|spectacle|festival|billet|expo|musee|match/.test(t)) return 'sortie';
+  if (/vol|flight|train|hotel|airbnb|booking|gare|aeroport/.test(t)) return 'voyage';
+  if (/medecin|dentiste|kine|docteur|hopital|clinique|sante|analyse/.test(t)) return 'sante';
+  if (/reunion|meeting|teams|zoom|entretien|travail/.test(t)) return 'travail';
+  if (/sport|salle|piscine|fitness|yoga|foot|tennis/.test(t)) return 'sport';
+  if (/commune|administration|banque|notaire|impot|mutuelle/.test(t)) return 'admin';
+  return 'autre';
 }
 
 app.addEventListener('click', async (e) => {
@@ -1507,6 +1726,10 @@ app.addEventListener('click', async (e) => {
   else if (a === 'reprendre-non') { await modifierCarte(etat.courante, (b) => { b.d.suivi = 'non'; }, null); }
 
   else if (a === 'partager') { partagerCarte(); }
+  else if (a === 'pas-annulation') { etat.scan.annulation = false; orienterScan(etat.scan.brouillon); afficher(); window.scrollTo(0, 0); }
+  else if (a === 'reparer') { await modifierCarte(etat.courante, () => {}, 'Réparée depuis la copie de sécurité'); toast('Carte réparée ✓'); }
+  else if (a === 'reporter') { ouvrirReporter(etat.cartes.find((x) => x.id === etat.courante)); }
+  else if (a === 'exporter') { exporterCartes(); }
   else if (a === 'retourner') { const f = el.closest('.jourj-flip'); if (f) { f.classList.toggle('retournee'); vibrer(8); const r = f.classList.contains('retournee'); f.querySelector('.arriere').setAttribute('aria-hidden', String(!r)); f.querySelector('.face:not(.arriere)').setAttribute('aria-hidden', String(r)); } }
   else if (a === 'edition') { etat.edition = !etat.edition; afficher(); }
   else if (a === 'installer') { if (invitationInstall) { invitationInstall.prompt(); const r = await invitationInstall.userChoice; if (r.outcome === 'accepted') invitationInstall = null; afficher(); } }
@@ -1603,6 +1826,7 @@ app.addEventListener('submit', async (e) => {
     r.theme = (f.querySelector('input[name=theme]:checked') || {}).value || 'auto';
     r.couleurs = f.elements.couleurs.checked;
     r.heureAlerte = f.elements.heureAlerte.value || '09:00';
+    r.nom = f.elements.nom.value.trim();
     r.pile = f.elements.pile.checked;
     r.teinte = f.elements.teinte.checked;
     r.compact = f.elements.compact.checked;
@@ -1614,10 +1838,31 @@ app.addEventListener('submit', async (e) => {
     toast('Réglages enregistrés ✓');
     etat.vue = 'liste'; afficher();
   }
+  else if (f.id === 'form-annulation') {
+    const id = f.elements.autre.value || (f.querySelector('input[name=carte]:checked') || {}).value;
+    const c = etat.cartes.find((x) => x.id === id);
+    if (!c) { toast('Choisis la carte à supprimer.'); return; }
+    if (!confirm(`Supprimer « ${c.titre} » (${quandTexte(c)}) de ton agenda ?`)) return;
+    etat.chargement = 'Suppression…'; afficher();
+    try {
+      for (const x of etat.cartes.filter((e) => e.parent === c.id)) await supprimer(x.id);
+      if (c.d.tache) { try { await retirerTacheEtAlerte(c.d.tache); } catch {} }
+      await supprimer(c.id);
+      toast('Carte annulée et supprimée ✓'); vibrer([12, 60, 12]);
+    } catch (err) { toast(err.message, 6000); }
+    etat.chargement = null; etat.scan = null;
+    if (etat.file.length) { afficher(); suivantDansFile(); return; }
+    etat.vue = 'liste'; etat.cibleScan = null; etat.fileTotal = 0; afficher();
+  }
   else if (f.id === 'form-rattacher') {
     const carte = etat.cartes.find((c) => c.id === f.elements.carte.value);
     const mode = f.elements.mode.value;
     const scan = etat.scan.brouillon;
+    if (mode === 'ignorer') {
+      etat.scan = null; toast('Scan ignoré : la carte existe déjà.');
+      if (etat.file.length) { suivantDansFile(); return; }
+      etat.courante = carte.id; etat.vue = 'detail'; etat.cibleScan = null; etat.fileTotal = 0; afficher(); return;
+    }
     if (mode === 'nouvelle' || !carte) { etat.brouillon = scan; }
     else if (mode === 'enfant') {
       scan.parent = carte.id;
@@ -1628,7 +1873,8 @@ app.addEventListener('submit', async (e) => {
       // Mise à jour : on garde la carte et on remplace par les infos nouvelles trouvées
       const b = carteVersBrouillon(carte);
       ['titre', 'lieu', 'dateDebut', 'heureDebut', 'dateFin', 'heureFin'].forEach((k) => { if (scan[k] && k !== 'titre') b[k] = scan[k]; });
-      ['adresse', 'reference', 'telephone', 'qrcode', 'qrformat'].forEach((k) => { if (scan.d[k]) b.d[k] = scan.d[k]; });
+      ['adresse', 'reference', 'telephone', 'qrcode', 'qrformat', 'uid'].forEach((k) => { if (scan.d[k]) b.d[k] = scan.d[k]; });
+      if (scan.titre && trouverDoublon(scan) === carte) b.titre = b.titre || scan.titre;
       if (scan.d.notes && !b.d.notes.includes(scan.d.notes)) b.d.notes = b.d.notes ? `${b.d.notes}\n${scan.d.notes}` : scan.d.notes;
       Object.assign(b.d.champs, scan.d.champs);
       b.incertains = scan.incertains;
@@ -1646,6 +1892,7 @@ app.addEventListener('submit', async (e) => {
     etat.chargement = 'Enregistrement dans Google Agenda…'; afficher();
     try {
       const c = await sauver(b);
+      if (!b.id) etat.nouvelle = c.parent || c.id;
       if (b.origineSuivi) await modifierCarte(b.origineSuivi, (o) => { o.d.suivi = c.id; }, 'Rendez-vous suivant créé');
       if (b.type === 'echeance' && !b.id && !b.parent && b.rappelRdv && b.rappelRdv.actif && b.rappelRdv.date) {
         try { await ajouterTachePriseRdv(c, b.rappelRdv); toast('Échéance et tâche « prendre rendez-vous » créées ✓'); }
@@ -1877,6 +2124,11 @@ async function imageDeCarte(c) {
   ctx.fillStyle = '#5E5A54'; ctx.font = police(600, 30); ctx.fillText('Agenda Cartes', X, H - 110);
   return new Promise((ok) => cv.toBlob(ok, 'image/png'));
 }
+
+setInterval(() => {
+  if (etat.vue === 'liste' && !etat.chargement && !etat.lecture && !geste && !tirage && !$('#feuille').open && document.visibilityState === 'visible'
+    && !(document.activeElement && document.activeElement.id === 'recherche')) afficher();
+}, 60000);
 
 // ---------- Installation sur l'écran d'accueil ----------
 let invitationInstall = null;

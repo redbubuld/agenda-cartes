@@ -329,3 +329,18 @@ dialog#feuille::backdrop { background: rgba(20,20,25,.45); }
 .tache small { font-size: 12px; color: var(--gris); }
 .tache.urgente { background: var(--verif); color: var(--verif-texte); }
 .tache.urgente small { color: var(--verif-texte); font-weight: 700; }
+
+/* Pastille qui pulse (moins d'une heure avant) */
+.pulse { display: inline-block; width: 8px; height: 8px; border-radius: 4px; background: #E5484D; margin-right: 6px; vertical-align: 1px; box-shadow: 0 0 0 0 rgba(229,72,77,.6); animation: pulse 1.4s ease-out infinite; }
+.pulse.fixe { background: #7FD1B9; animation: none; }
+@keyframes pulse { 70% { box-shadow: 0 0 0 8px rgba(229,72,77,0); } 100% { box-shadow: 0 0 0 0 rgba(229,72,77,0); } }
+
+/* Doublon / annulation */
+.alerte-doublon { background: var(--verif); color: var(--verif-texte); }
+
+/* Animation à la création : la carte arrive et brille un instant */
+.carte.arrivee { animation: arrivee .7s cubic-bezier(.2, .8, .2, 1) both; }
+@keyframes arrivee { 0% { transform: translateY(-24px) scale(.96); opacity: 0; } 60% { transform: translateY(4px) scale(1.01); opacity: 1; } 100% { transform: none; } }
+.eclat { position: absolute; inset: 0; background: linear-gradient(110deg, transparent 30%, rgba(255,255,255,.35) 50%, transparent 70%); background-size: 250% 100%; animation: eclat 1.2s .3s ease-out both; pointer-events: none; }
+@keyframes eclat { from { background-position: 150% 0; } to { background-position: -100% 0; } }
+@media (prefers-reduced-motion: reduce) { .pulse, .carte.arrivee, .eclat { animation: none; } }
