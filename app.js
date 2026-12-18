@@ -42,6 +42,8 @@ const ICO = {
   etincelle: 'M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z',
   tel: 'M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2z',
   partager: 'M18 8a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM6 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM18 22a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM8.6 13.5l6.8 4M15.4 6.5l-6.8 4',
+  liste2: 'M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01',
+  image: 'M4 5h16v14H4zM4 15l4-4 4 4 3-3 5 5M15 9.5a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3z',
   chercher: 'M11 19a8 8 0 1 0 0-16 8 8 0 0 0 0 16zM21 21l-4.3-4.3',
   lien: 'M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1'
 };
@@ -120,12 +122,16 @@ const etat = {
   voirPasses: false,
   edition: false,          // mode édition d'une carte
   recherche: '',           // texte de recherche dans la liste
+  affichage: 'liste',      // liste | mois
+  mois: new Date(new Date().getFullYear(), new Date().getMonth(), 1),
+  jourChoisi: null,
+  anneesOuvertes: [],
   file: [],                // screens en attente (scan de plusieurs fichiers)
   fileTotal: 0,
   besoinConnexion: false
 };
 const MODELE_DEFAUT = 'gemini-3.5-flash-lite';
-const reglages = () => ({ clientId: '', geminiKey: '', modele: MODELE_DEFAUT, agenda: 'primary', theme: 'auto', ...stock.lire('reglages', {}) });
+const reglages = () => ({ clientId: '', geminiKey: '', modele: MODELE_DEFAUT, agenda: 'primary', theme: 'auto', couleurs: true, garderScreen: false, ...stock.lire('reglages', {}) });
 function appliquerTheme() {
   const t = reglages().theme;
   if (t === 'auto') delete document.documentElement.dataset.theme; else document.documentElement.dataset.theme = t;
@@ -137,7 +143,11 @@ matchMedia('(prefers-color-scheme: dark)').addEventListener('change', appliquerT
 const DEMO = new URLSearchParams(location.search).has('demo');
 
 // ---------- Google Agenda ----------
-const SCOPE = 'https://www.googleapis.com/auth/calendar.events';
+const SCOPE_AGENDA = 'https://www.googleapis.com/auth/calendar.events';
+const SCOPE_DRIVE = 'https://www.googleapis.com/auth/drive.file';
+const scopesVoulus = () => (reglages().garderScreen ? [SCOPE_AGENDA, SCOPE_DRIVE] : [SCOPE_AGENDA]);
+// Couleurs Google Agenda (identifiants de couleur officiels) les plus proches de la palette
+const COULEURS_GOOGLE = { sante: '7', sortie: '3', voyage: '6', travail: '9', sport: '10', repas: '4', admin: '8', perso: '5' };
 let jetonGoogle = stock.lire('jeton', null);
 
 function connecterGoogle() {
@@ -147,20 +157,20 @@ function connecterGoogle() {
     if (!(window.google && google.accounts && google.accounts.oauth2)) return ko(new Error('Le service de connexion Google ne s’est pas chargé. Vérifie ta connexion internet.'));
     const client = google.accounts.oauth2.initTokenClient({
       client_id: clientId,
-      scope: SCOPE,
+      scope: scopesVoulus().join(' '),
       callback: (r) => {
         if (r.error) return ko(new Error('Connexion Google refusée : ' + r.error));
-        jetonGoogle = { valeur: r.access_token, expire: Date.now() + (Number(r.expires_in || 3600) - 60) * 1000 };
+        jetonGoogle = { valeur: r.access_token, expire: Date.now() + (Number(r.expires_in || 3600) - 60) * 1000, scopes: String(r.scope || '') };
         stock.ecrire('jeton', jetonGoogle);
         etat.besoinConnexion = false;
         ok(jetonGoogle.valeur);
       },
       error_callback: (e) => ko(new Error('Connexion Google annulée (' + (e.type || 'erreur') + ').'))
     });
-    client.requestAccessToken({ prompt: jetonGoogle ? '' : 'consent' });
+    client.requestAccessToken({ prompt: jetonGoogle && scopesVoulus().every((x) => (jetonGoogle.scopes || SCOPE_AGENDA).includes(x)) ? '' : 'consent' });
   });
 }
-const jetonValide = () => jetonGoogle && jetonGoogle.expire > Date.now();
+const jetonValide = () => !!(jetonGoogle && jetonGoogle.expire > Date.now() && scopesVoulus().every((x) => (jetonGoogle.scopes || SCOPE_AGENDA).includes(x)));
 
 async function google_(methode, chemin, corps, requete, interactif = true) {
   if (!jetonValide()) {
@@ -183,6 +193,44 @@ async function google_(methode, chemin, corps, requete, interactif = true) {
     throw new Error(`Google Agenda a répondu ${r.status}. ${t.slice(0, 160)}`);
   }
   return r.status === 204 ? null : r.json();
+}
+async function appelDrive(url, options = {}) {
+  if (!jetonValide()) await connecterGoogle();
+  const r = await fetch(url, { ...options, headers: { ...(options.headers || {}), Authorization: 'Bearer ' + jetonGoogle.valeur } });
+  if (r.status === 403) throw new Error('Google Drive refuse l’accès : vérifie que l’API Google Drive est activée dans Google Cloud.');
+  if (!r.ok) throw new Error('Google Drive a répondu ' + r.status + '.');
+  return r.json();
+}
+async function dossierDrive() {
+  const deja = stock.lire('dossierDrive', null);
+  if (deja) return deja;
+  const q = encodeURIComponent("name='Agenda Cartes' and mimeType='application/vnd.google-apps.folder' and trashed=false");
+  const r = await appelDrive(`https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id)`);
+  let id = r.files && r.files[0] && r.files[0].id;
+  if (!id) {
+    const c = await appelDrive('https://www.googleapis.com/drive/v3/files?fields=id', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Agenda Cartes', mimeType: 'application/vnd.google-apps.folder' })
+    });
+    id = c.id;
+  }
+  stock.ecrire('dossierDrive', id);
+  return id;
+}
+async function deposerScreen(fichier, nom) {
+  const dossier = await dossierDrive();
+  const type = fichier.type || 'image/jpeg';
+  const ext = type === 'application/pdf' ? 'pdf' : (type.split('/')[1] || 'jpg');
+  const meta = { name: `${nom}.${ext}`, parents: [dossier] };
+  const limite = 'agendacartes' + Date.now();
+  const corps = new Blob([
+    `--${limite}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(meta)}\r\n--${limite}\r\nContent-Type: ${type}\r\n\r\n`,
+    fichier, `\r\n--${limite}--`
+  ]);
+  const f = await appelDrive('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,mimeType,webViewLink,iconLink', {
+    method: 'POST', headers: { 'Content-Type': `multipart/related; boundary=${limite}` }, body: corps
+  });
+  return { fileUrl: f.webViewLink, title: f.name, mimeType: f.mimeType, iconLink: f.iconLink || '', fileId: f.id };
 }
 const cheminAgenda = () => `/calendars/${encodeURIComponent(reglages().agenda || 'primary')}/events`;
 
@@ -223,6 +271,7 @@ function versCarte(ev) {
     fin: lireDateGoogle(ev.end, journee).toISOString(),
     rappels: ((ev.reminders && ev.reminders.overrides) || []).map((o) => o.minutes),
     lien: ev.htmlLink || '',
+    pieces: (ev.attachments || []).map((a) => ({ fileUrl: a.fileUrl, title: a.title || 'Pièce jointe', mimeType: a.mimeType || '', iconLink: a.iconLink || '', fileId: a.fileId || '' })),
     d: {
       adresse: donnees.adresse || '', reference: donnees.reference || '', telephone: donnees.telephone || '',
       qrcode: donnees.qrcode || '', qrformat: donnees.qrformat || '', notes: donnees.notes || '',
@@ -240,7 +289,7 @@ function carteVersBrouillon(c) {
     id: c.id, parent: c.parent, type: c.type, titre: c.titre, lieu: c.lieu,
     dateDebut: ymd(deb), heureDebut: c.journee ? '' : hm(deb),
     dateFin: ymd(fin) === ymd(deb) ? '' : ymd(fin), heureFin: c.journee ? '' : hm(fin),
-    rappels: [...c.rappels], d: JSON.parse(JSON.stringify(c.d)), incertains: []
+    rappels: [...c.rappels], d: JSON.parse(JSON.stringify(c.d)), incertains: [], pieces: [...(c.pieces || [])]
   };
 }
 function sansVide(o) {
@@ -277,6 +326,7 @@ function construireEvenement(b) {
     location: b.lieu || '',
     description: construireDescription(b),
     extendedProperties: { private: { agendaCartes: '1', type: b.type, parent: b.parent || '' } },
+    ...(reglages().couleurs ? { colorId: COULEURS_GOOGLE[b.type] || null } : {}),
     reminders: { useDefault: false, overrides: [...new Set(b.rappels)].slice(0, 5).map((m) => ({ method: 'popup', minutes: m })) }
   };
   if (!b.heureDebut) {
@@ -299,13 +349,20 @@ const trace = (b, action) => { b.d.historique = [...(b.d.historique || []), { da
 async function charger(interactif = false) {
   if (DEMO) { etat.cartes = donneesDemo(); return; }
   if (!reglages().clientId) return;
-  const debut = new Date(); debut.setDate(debut.getDate() - 120);
+  const debut = new Date(); debut.setFullYear(debut.getFullYear() - 3);
   const fin = new Date(); fin.setFullYear(fin.getFullYear() + 2);
   try {
-    const r = await google_('GET', cheminAgenda(), null, {
-      privateExtendedProperty: 'agendaCartes=1', singleEvents: 'true', orderBy: 'startTime',
-      timeMin: debut.toISOString(), timeMax: fin.toISOString(), maxResults: '500'
-    }, interactif);
+    const items = [];
+    let page = null, tours = 0;
+    do {
+      const r = await google_('GET', cheminAgenda(), null, {
+        privateExtendedProperty: 'agendaCartes=1', singleEvents: 'true', orderBy: 'startTime',
+        timeMin: debut.toISOString(), timeMax: fin.toISOString(), maxResults: '500', ...(page ? { pageToken: page } : {})
+      }, interactif);
+      items.push(...(r.items || []));
+      page = r.nextPageToken;
+    } while (page && ++tours < 10);
+    const r = { items };
     etat.cartes = (r.items || []).filter((e) => e.status !== 'cancelled').map(versCarte);
     stock.ecrire('cache', etat.cartes);
   } catch (e) {
@@ -320,9 +377,16 @@ async function sauver(b) {
     return c;
   }
   const corps = construireEvenement(b);
+  if (b.nouvellePiece && reglages().garderScreen) {
+    try {
+      const piece = await deposerScreen(b.nouvellePiece, `${b.titre || 'Carte'} - ${b.dateDebut || ymd(new Date())}`);
+      corps.attachments = [...(b.pieces || []), piece].slice(-25);
+    } catch (e) { toast('Le screen n’a pas pu être gardé dans Drive : ' + e.message, 6000); }
+  }
+  const options = { supportsAttachments: 'true' };
   const ev = b.id
-    ? await google_('PATCH', `${cheminAgenda()}/${encodeURIComponent(b.id)}`, corps)
-    : await google_('POST', cheminAgenda(), corps);
+    ? await google_('PATCH', `${cheminAgenda()}/${encodeURIComponent(b.id)}`, corps, options)
+    : await google_('POST', cheminAgenda(), corps, options);
   const c = versCarte(ev);
   etat.cartes = [...etat.cartes.filter((x) => x.id !== c.id), c].sort((a, z) => a.debut.localeCompare(z.debut));
   stock.ecrire('cache', etat.cartes);
@@ -444,7 +508,8 @@ async function traiterImage(fichier) {
         champs: ia.champs && typeof ia.champs === 'object' ? Object.fromEntries(Object.entries(ia.champs).filter(([, v]) => v !== null && v !== '').map(([k, v]) => [k, String(v)])) : {},
         historique: []
       },
-      incertains: Array.isArray(ia.incertains) ? ia.incertains : []
+      incertains: Array.isArray(ia.incertains) ? ia.incertains : [],
+      nouvellePiece: fichier, pieces: []
     };
     if (!b.dateDebut) b.incertains.push('date_debut');
     etat.scan = { brouillon: b, apercu: img.apercu, pdf: !!img.pdf, code, nbInfos, rang: etat.fileTotal > 1 ? `${n} / ${etat.fileTotal}` : '' };
@@ -488,7 +553,8 @@ function afficher() {
   else if (etat.vue === 'reglages') html = vueReglages();
   if (etat.chargement) html += `<div class="chargement"><div class="rouage"></div>${esc(etat.chargement)}</div>`;
   app.innerHTML = html;
-  if (etat.vue === 'detail') { dessinerQR(); activerGlisser(); }
+  document.querySelectorAll('.qr-auto').forEach((z) => dessinerQR(z));
+  if (etat.vue === 'detail') activerGlisser();
 }
 
 function quandTexte(c, long = false) {
@@ -520,6 +586,55 @@ function vueCarte(c) {
     ${badges.length ? `<span class="badges">${badges.join('')}</span>` : ''}
   </button>`;
 }
+const estAujourdhui = (c) => joursAvant(new Date(c.debut)) <= 0 && joursAvant(new Date(c.fin)) >= 0;
+// Carte mise en avant le jour J : grande, avec son code directement visible
+function vueCarteJourJ(c) {
+  const T = typeDe(c.type);
+  const parent = c.parent ? etat.cartes.find((x) => x.id === c.parent) : null;
+  const deb = new Date(c.debut);
+  const avant = !c.journee && deb > new Date();
+  return `<div class="jourj" style="background:${T.couleur}">
+    ${motif(c.type, 170)}
+    <button class="jourj-haut" data-action="ouvrir" data-id="${esc(c.id)}">
+      <span class="type">${esc(T.nom)}${parent ? ` · ${esc(parent.titre)}` : ''}</span>
+      <span class="nom">${esc(c.titre)}</span>
+      <span class="quand">${c.journee ? esc(quandTexte(c)) : `${avant ? 'À' : 'Depuis'} ${hm(deb)}`}${c.lieu ? ` · ${esc(c.lieu)}` : ''}</span>
+    </button>
+    ${c.d.qrcode ? `<button class="zone-qr qr-auto" data-action="qr-plein" data-titre="${esc(c.titre)}" data-texte="${esc(c.d.qrcode)}" aria-label="Afficher le code en plein écran"></button>` : ''}
+    ${c.lieu || c.d.adresse ? `<button class="bouton jourj-partir" data-action="partir" data-id="${esc(c.id)}">${svg(ICO.itineraire, 'currentColor', 18)}Partir maintenant</button>` : ''}
+  </div>`;
+}
+function vueMois(cartes) {
+  const m = etat.mois;
+  const premier = new Date(m.getFullYear(), m.getMonth(), 1);
+  const decalage = (premier.getDay() + 6) % 7; // lundi = 0
+  const nbJours = new Date(m.getFullYear(), m.getMonth() + 1, 0).getDate();
+  const aujourdhui = ymd(new Date());
+  const parJour = {};
+  cartes.forEach((c) => {
+    let d = new Date(c.debut); d.setHours(0, 0, 0, 0);
+    const f = new Date(c.fin);
+    for (let i = 0; i < 62 && ymd(d) <= ymd(f); i++) { (parJour[ymd(d)] = parJour[ymd(d)] || []).push(c); d.setDate(d.getDate() + 1); }
+  });
+  let cases = '';
+  for (let i = 0; i < decalage; i++) cases += '<span></span>';
+  for (let j = 1; j <= nbJours; j++) {
+    const k = ymd(new Date(m.getFullYear(), m.getMonth(), j));
+    const evs = parJour[k] || [];
+    cases += `<button class="jour${k === aujourdhui ? ' auj' : ''}${k === etat.jourChoisi ? ' choisi' : ''}" data-action="jour" data-jour="${k}" aria-label="${esc(fmtJourLong.format(dateLocale(k)))}${evs.length ? `, ${evs.length} carte(s)` : ''}">
+      <span class="num">${j}</span><span class="points">${evs.slice(0, 3).map((c) => `<i style="background:${typeDe(c.type).couleur}"></i>`).join('')}</span></button>`;
+  }
+  const titre = new Intl.DateTimeFormat('fr-BE', { month: 'long', year: 'numeric' }).format(m);
+  const duJour = etat.jourChoisi ? (parJour[etat.jourChoisi] || []) : [];
+  return `<div class="bloc mois">
+      <div class="mois-tete"><button class="rond" data-action="mois" data-sens="-1" aria-label="Mois précédent">${svg(ICO.retour)}</button>
+        <b>${esc(titre)}</b>
+        <button class="rond" data-action="mois" data-sens="1" aria-label="Mois suivant" style="transform:scaleX(-1)">${svg(ICO.retour)}</button></div>
+      <div class="grille-mois">${['L', 'M', 'M', 'J', 'V', 'S', 'D'].map((x) => `<span class="jsem">${x}</span>`).join('')}${cases}</div>
+    </div>
+    ${etat.jourChoisi ? `<span class="section-titre">${esc(fmtJourLong.format(dateLocale(etat.jourChoisi)))}</span>
+      ${duJour.length ? `<div class="liste">${duJour.map(vueCarte).join('')}</div>` : '<p class="aide">Rien ce jour-là.</p>'}` : '<p class="aide">Touche un jour pour voir ses cartes.</p>'}`;
+}
 function vueListe() {
   const r = reglages();
   const pret = DEMO || (r.clientId && r.geminiKey);
@@ -528,8 +643,11 @@ function vueListe() {
   const q = etat.recherche.trim().toLowerCase();
   const correspond = (c) => !q || [c.titre, c.lieu, c.d.adresse, c.d.reference, c.d.notes, ...Object.values(c.d.champs), ...etat.cartes.filter((e) => e.parent === c.id).map((e) => e.titre)]
     .some((v) => String(v || '').toLowerCase().includes(q));
-  const filtrees = parents.filter((c) => (etat.filtre === 'tous' || c.type === etat.filtre) && correspond(c));
-  const aVenir = filtrees.filter((c) => joursAvant(new Date(c.fin)) >= 0);
+  const parType = (c) => etat.filtre === 'tous' || c.type === etat.filtre;
+  const filtrees = parents.filter((c) => parType(c) && correspond(c));
+  // Jour J : toutes les cartes du jour, y compris les réservations d'un voyage
+  const duJour = q ? [] : etat.cartes.filter((c) => parType(c) && estAujourdhui(c)).sort((a, z) => a.debut.localeCompare(z.debut));
+  const aVenir = filtrees.filter((c) => joursAvant(new Date(c.fin)) >= 0 && !duJour.includes(c));
   const passees = filtrees.filter((c) => joursAvant(new Date(c.fin)) < 0).reverse();
   const mois = new Intl.DateTimeFormat('fr-BE', { month: 'long', year: 'numeric' }).format(new Date());
   let corps = '';
@@ -541,8 +659,12 @@ function vueListe() {
       corps += `<div class="bandeau">${svg(ICO.agenda, 'currentColor')}<span>Connecte Google Agenda pour voir tes cartes à jour.</span><button class="puce active" data-action="connecter">Se connecter</button></div>`;
     }
     corps += blocInstallation(true);
-    if (parents.length > 2) {
-      corps += `<label class="recherche">${svg(ICO.chercher, 'currentColor', 18)}<span class="visuellement-cache">Rechercher</span><input id="recherche" type="search" placeholder="Rechercher (nom, lieu, référence…)" value="${esc(etat.recherche)}" enterkeyhint="search"></label>`;
+    corps += `<div class="onglets" role="tablist" aria-label="Affichage">
+      <button role="tab" class="onglet${etat.affichage === 'liste' ? ' actif' : ''}" aria-selected="${etat.affichage === 'liste'}" data-action="affichage" data-mode="liste">${svg(ICO.liste2, 'currentColor', 18)}Liste</button>
+      <button role="tab" class="onglet${etat.affichage === 'mois' ? ' actif' : ''}" aria-selected="${etat.affichage === 'mois'}" data-action="affichage" data-mode="mois">${svg(ICO.agenda, 'currentColor', 18)}Mois</button>
+    </div>`;
+    if (parents.length > 2 && etat.affichage === 'liste') {
+      corps += `<label class="recherche">${svg(ICO.chercher, 'currentColor', 18)}<span class="visuellement-cache">Rechercher</span><input id="recherche" type="search" placeholder="Rechercher, même dans les archives…" value="${esc(etat.recherche)}" enterkeyhint="search"></label>`;
     }
     if (typesPresents.length > 1) {
       corps += `<div class="puces" role="group" aria-label="Filtrer par type">
@@ -550,16 +672,27 @@ function vueListe() {
         ${typesPresents.map((t) => `<button class="puce${etat.filtre === t ? ' active' : ''}" data-action="filtre" data-type="${t}"><span class="pastille" style="background:${typeDe(t).couleur}"></span>${esc(typeDe(t).nom)}</button>`).join('')}
       </div>`;
     }
-    if (!aVenir.length && !passees.length && q) {
-      corps += `<div class="vide"><p>Aucune carte ne contient « ${esc(etat.recherche)} ».</p></div>`;
-    } else if (!aVenir.length && !passees.length) {
-      corps += `<div class="vide"><h2>Aucune carte pour l’instant</h2><p>Fais une capture d’écran d’une confirmation ou d’un billet, puis touche « Scanner un screen ». Tu peux aussi partager une image vers l’app depuis ta galerie.</p></div>`;
-    }
-    if (aVenir.length) corps += `<span class="section-titre">À venir</span><div class="liste">${aVenir.map(vueCarte).join('')}</div>`;
-    if (passees.length) {
-      const montrees = etat.voirPasses ? passees : passees.slice(0, 3);
-      corps += `<span class="section-titre">Passées</span><div class="liste">${montrees.map(vueCarte).join('')}</div>`;
-      if (passees.length > 3) corps += `<button class="pointille" data-action="voirPasses">${etat.voirPasses ? 'Voir moins' : `Voir les ${passees.length} cartes passées`}</button>`;
+    if (etat.affichage === 'mois') {
+      corps += vueMois(etat.cartes.filter(parType));
+    } else {
+      if (duJour.length) corps += `<span class="section-titre">Aujourd’hui</span><div class="liste">${duJour.map(vueCarteJourJ).join('')}</div>`;
+      if (!aVenir.length && !passees.length && !duJour.length && q) {
+        corps += `<div class="vide"><p>Aucune carte ne contient « ${esc(etat.recherche)} ».</p></div>`;
+      } else if (!aVenir.length && !passees.length && !duJour.length) {
+        corps += `<div class="vide"><h2>Aucune carte pour l’instant</h2><p>Fais une capture d’écran d’une confirmation ou d’un billet, puis touche « Scanner un screen ». Tu peux aussi partager une image ou un PDF vers l’app depuis ta galerie.</p></div>`;
+      }
+      if (aVenir.length) corps += `<span class="section-titre">À venir</span><div class="liste">${aVenir.map(vueCarte).join('')}</div>`;
+      if (passees.length) {
+        // Archives rangées par année (ouvertes automatiquement pendant une recherche)
+        const annees = {};
+        passees.forEach((c) => { const a = new Date(c.debut).getFullYear(); (annees[a] = annees[a] || []).push(c); });
+        corps += `<span class="section-titre">Archives</span>`;
+        Object.keys(annees).sort((a, z) => z - a).forEach((a) => {
+          const ouvert = q || etat.anneesOuvertes.includes(a);
+          corps += `<button class="annee" data-action="annee" data-annee="${a}" aria-expanded="${!!ouvert}"><b>${a}</b><span>${annees[a].length} carte${annees[a].length > 1 ? 's' : ''}</span>${svg(ouvert ? 'M6 15l6-6 6 6' : 'M6 9l6 6 6-6', 'currentColor', 18)}</button>`;
+          if (ouvert) corps += `<div class="liste">${annees[a].map(vueCarte).join('')}</div>`;
+        });
+      }
     }
   }
   return `<div class="page">
@@ -597,7 +730,7 @@ function vueDetail() {
     </div>`);
   }
   if (d.qrcode) {
-    blocs.push(`<div class="bloc"><div class="qr"><button class="zone-qr" id="zone-qr" data-action="qr-plein" data-texte="${esc(d.qrcode)}" aria-label="Afficher le code en plein écran"></button>
+    blocs.push(`<div class="bloc"><div class="qr"><button class="zone-qr qr-auto" id="zone-qr" data-action="qr-plein" data-texte="${esc(d.qrcode)}" aria-label="Afficher le code en plein écran"></button>
       <span class="aide">Touche le code pour l’afficher en grand</span>
       <span class="code">${esc(d.qrcode.length > 80 ? d.qrcode.slice(0, 80) + '…' : d.qrcode)}</span>
       ${d.qrformat && d.qrformat !== 'qr_code' ? `<span class="aide" style="text-align:center">Le code d’origine était un ${esc(d.qrformat)}. Garde aussi le screen au cas où.</span>` : ''}</div></div>`);
@@ -623,9 +756,15 @@ function vueDetail() {
       <div id="liste-coches">${d.checklist.map((x, i) => `<div class="item" data-i="${i}">${etat.edition ? `<span class="poignee" aria-hidden="true">⠿</span>` : ''}<label class="coche${x.fait ? ' fait' : ''}" style="flex:1"><input type="checkbox" data-action="cocher" data-i="${i}" ${x.fait ? 'checked' : ''} style="accent-color:#0F7B6C"><span>${esc(x.texte)}</span></label>${boutonRetirer('checklist', i)}</div>`).join('')}</div>
       ${etat.edition && d.checklist.length > 1 ? '<span class="aide">Maintiens ⠿ et fais glisser pour changer l’ordre.</span>' : ''}</div>`);
   }
+  if (c.pieces.length) {
+    blocs.push(`<div class="bloc"><div class="bloc-titre">${svg(ICO.image, T.couleur, 18)}Screen d’origine<span class="compte">${c.pieces.length}</span></div>
+      ${c.pieces.map((p) => `<a class="sous-carte" style="background:${T.couleur}14;text-decoration:none;color:inherit" href="${esc(p.fileUrl)}" target="_blank" rel="noopener">
+        <span class="ico" style="background:${T.couleur}">${svg(p.mimeType === 'application/pdf' ? ICO.note : ICO.image, '#fff')}</span>
+        <span class="txt"><b>${esc(p.title)}</b><small>Ouvrir dans Google Drive</small></span></a>`).join('')}</div>`);
+  }
   const lienCarte = lieuTexte ? `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(d.adresse || c.lieu)}` : '';
   blocs.push(`<div class="boutons">
-    ${lienCarte ? `<a class="bouton noir" href="${esc(lienCarte)}" target="_blank" rel="noopener">${svg(ICO.itineraire, '#fff', 18)}Itinéraire</a>` : ''}
+    ${lienCarte ? `<button class="bouton noir" data-action="partir" data-id="${esc(c.id)}">${svg(ICO.itineraire, '#fff', 18)}Partir maintenant</button>` : ''}
     <button class="bouton" data-action="partager">${svg(ICO.partager, 'currentColor', 18)}Partager</button>
     ${c.lien ? `<a class="bouton" href="${esc(c.lien)}" target="_blank" rel="noopener">${svg(ICO.agenda, 'currentColor', 18)}Google Agenda</a>` : ''}
   </div>`);
@@ -830,6 +969,10 @@ function vueReglages() {
         <p class="aide">Dans Google Cloud, l’origine autorisée à indiquer est :<br><b>${esc(url)}</b></p>
         <div class="champ"><label for="g-agenda">Agenda à utiliser</label><input id="g-agenda" name="agenda" value="${esc(r.agenda)}" placeholder="primary"></div>
         <p class="aide">« primary » = ton agenda principal. Tu peux mettre l’identifiant d’un autre agenda.</p>
+        <label class="coche"><input type="checkbox" name="couleurs" ${r.couleurs ? 'checked' : ''}><span>Colorer les événements selon leur type</span></label>
+        ${r.couleurs && !DEMO ? '<button type="button" class="pointille" data-action="recolorer">Appliquer les couleurs aux cartes existantes</button>' : ''}
+        <label class="coche"><input type="checkbox" name="garderScreen" ${r.garderScreen ? 'checked' : ''}><span>Garder le screen d’origine dans Google Drive</span></label>
+        <p class="aide">Le screen est rangé dans un dossier « Agenda Cartes » de ton Drive et joint à l’événement. Il faut activer l’API Google Drive dans Google Cloud, puis te reconnecter.</p>
       </div>
       <div class="bloc">
         <div class="bloc-titre">${svg(ICO.etincelle, '#5B3FC4', 18)}Lecture des screens (Gemini)</div>
@@ -869,6 +1012,32 @@ const AJOUTS = {
   checklist: { t: 'Tâche check-list', s: 'À cocher, ex. « Passeport »',        ico: ICO.liste,   coul: '#0F7B6C', action: 'Tâche ajoutée' },
   idee:      { t: 'Idée à faire',     s: 'Une activité sans horaire précis',   ico: ICO.etoile,  coul: '#5B3FC4', action: 'Idée ajoutée' }
 };
+function ouvrirPartir(c) {
+  if (!c) return;
+  const dest = encodeURIComponent(c.d.adresse || c.lieu);
+  const modes = [['transit', 'Transports en commun', ICO.ticket], ['driving', 'Voiture', ICO.itineraire], ['walking', 'À pied', ICO.lieu], ['bicycling', 'Vélo', ICO.etoile]];
+  const prefere = stock.lire('modeTrajet', 'transit');
+  modes.unshift(...modes.splice(Math.max(0, modes.findIndex((x) => x[0] === prefere)), 1));
+  const f = $('#feuille');
+  f.innerHTML = `<div style="display:flex;flex-direction:column;gap:14px">
+    <h2 style="font-size:20px;font-weight:800">Partir vers ${esc(c.lieu || c.d.adresse)}</h2>
+    <div class="feuille-grille">${modes.map(([m, t, ico]) => `<a class="feuille-choix" style="text-decoration:none;color:inherit" data-ajout="fermer" data-mode-trajet="${m}" target="_blank" rel="noopener"
+      href="https://www.google.com/maps/dir/?api=1&destination=${dest}&travelmode=${m}">${svg(ico, typeDe(c.type).couleur, 22)}${esc(t)}${m === prefere ? '<small>Ton choix habituel</small>' : ''}</a>`).join('')}</div>
+    <button class="bouton" data-ajout="fermer">Annuler</button></div>`;
+  if (!f.open) f.showModal();
+}
+async function recolorerTout() {
+  if (DEMO) { toast('Pas en mode démo.'); return; }
+  const cartes = etat.cartes.filter((c) => COULEURS_GOOGLE[c.type]);
+  if (!confirm(`Appliquer les couleurs à ${cartes.length} carte(s) dans Google Agenda ?`)) return;
+  let n = 0;
+  for (const c of cartes) {
+    etat.chargement = `Couleurs : ${++n} / ${cartes.length}…`; afficher();
+    try { await google_('PATCH', `${cheminAgenda()}/${encodeURIComponent(c.id)}`, { colorId: COULEURS_GOOGLE[c.type] }); }
+    catch (e) { toast(e.message, 6000); break; }
+  }
+  etat.chargement = null; afficher(); toast('Couleurs appliquées ✓');
+}
 function suggestionsChecklist() {
   const c = etat.cartes.find((x) => x.id === etat.courante);
   if (!c) return '';
@@ -909,6 +1078,8 @@ $('#feuille').addEventListener('click', (e) => {
     (sug.dataset.suggestion === '*' ? [...f.querySelectorAll('[data-suggestion]')] : [sug]).forEach((b) => b.remove());
     return;
   }
+  const trajet = e.target.closest('[data-mode-trajet]');
+  if (trajet) stock.ecrire('modeTrajet', trajet.dataset.modeTrajet);
   const btn = e.target.closest('[data-ajout]');
   if (!btn) return;
   if (btn.dataset.ajout === 'fermer') f.close(); else ouvrirFeuille(btn.dataset.ajout);
@@ -950,7 +1121,13 @@ app.addEventListener('click', async (e) => {
   const a = el.dataset.action;
   if (a === 'cocher') return; // géré par "change"
   if (a === 'ouvrir') { etat.courante = el.dataset.id; etat.vue = 'detail'; etat.edition = false; afficher(); window.scrollTo(0, 0); }
-  else if (a === 'qr-plein') { const c = etat.cartes.find((x) => x.id === etat.courante); ouvrirQRPleinEcran(el.dataset.texte, c ? c.titre : ''); }
+  else if (a === 'qr-plein') { const c = etat.cartes.find((x) => x.id === etat.courante); ouvrirQRPleinEcran(el.dataset.texte, el.dataset.titre || (c ? c.titre : '')); }
+  else if (a === 'partir') { ouvrirPartir(etat.cartes.find((x) => x.id === (el.dataset.id || etat.courante))); }
+  else if (a === 'affichage') { etat.affichage = el.dataset.mode; if (el.dataset.mode === 'mois' && !etat.jourChoisi) etat.jourChoisi = ymd(new Date()); afficher(); }
+  else if (a === 'mois') { const m = etat.mois; etat.mois = new Date(m.getFullYear(), m.getMonth() + Number(el.dataset.sens), 1); afficher(); }
+  else if (a === 'jour') { etat.jourChoisi = el.dataset.jour; afficher(); }
+  else if (a === 'annee') { const y = el.dataset.annee; etat.anneesOuvertes = etat.anneesOuvertes.includes(y) ? etat.anneesOuvertes.filter((x) => x !== y) : [...etat.anneesOuvertes, y]; afficher(); }
+  else if (a === 'recolorer') { await recolorerTout(); }
   else if (a === 'partager') { partagerCarte(); }
   else if (a === 'edition') { etat.edition = !etat.edition; afficher(); }
   else if (a === 'installer') { if (invitationInstall) { invitationInstall.prompt(); const r = await invitationInstall.userChoice; if (r.outcome === 'accepted') invitationInstall = null; afficher(); } }
@@ -1015,6 +1192,10 @@ app.addEventListener('submit', async (e) => {
     if (!r.agenda) r.agenda = 'primary';
     if (!r.modele) r.modele = MODELE_DEFAUT;
     r.theme = (f.querySelector('input[name=theme]:checked') || {}).value || 'auto';
+    r.couleurs = f.elements.couleurs.checked;
+    const avantDrive = r.garderScreen;
+    r.garderScreen = f.elements.garderScreen.checked;
+    if (r.garderScreen && !avantDrive) etat.besoinConnexion = true;
     stock.ecrire('reglages', r);
     appliquerTheme();
     toast('Réglages enregistrés ✓');
@@ -1034,6 +1215,7 @@ app.addEventListener('submit', async (e) => {
       if (scan.d.notes && !b.d.notes.includes(scan.d.notes)) b.d.notes = b.d.notes ? `${b.d.notes}\n${scan.d.notes}` : scan.d.notes;
       Object.assign(b.d.champs, scan.d.champs);
       b.incertains = scan.incertains;
+      b.nouvellePiece = scan.nouvellePiece;
       b.majParScan = true;
       etat.brouillon = b;
     }
@@ -1070,6 +1252,8 @@ function donneesDemo() {
     ev({ id: 'd2', type: 'sortie', titre: 'Soirée jazz', dateDebut: j(22), heureDebut: '20:00', heureFin: '23:00', lieu: '[Nom de la salle]', d: { qrcode: 'TICKET-2027-AB12CD', champs: { Portes: '19:00', Bloc: 'B' } } }),
     ev({ id: 'd3', type: 'voyage', titre: 'Vacances', dateDebut: j(40), dateFin: j(47), heureDebut: '', rappels: [10080, 1440], d: { idees: ['Coucher de soleil au point de vue'], astuces: ['Acheter la carte de transport à l’aéroport'], checklist: [{ texte: 'Passeport', fait: true }, { texte: 'Adaptateur prise', fait: false }, { texte: 'Crème solaire', fait: false }] } }),
     ev({ id: 'd4', type: 'voyage', parent: 'd3', titre: 'Vol aller', dateDebut: j(40), heureDebut: '07:40', heureFin: '10:05', d: { qrcode: 'M1DUPONT/PIERRE EABC123', reference: 'ABC123' } }),
+    ev({ id: 'd6', type: 'sortie', titre: 'Cinéma', dateDebut: j(0), heureDebut: '21:00', heureFin: '23:15', lieu: '[Nom du cinéma]', d: { adresse: '[Adresse du cinéma]', qrcode: 'CINE-SALLE4-RANG-F12', champs: { Salle: '4', Siège: 'F12' } } }),
+    ev({ id: 'd7', type: 'sante', titre: 'Kiné', dateDebut: j(-400), heureDebut: '09:00', lieu: '[Cabinet]' }),
     ev({ id: 'd5', type: 'repas', titre: 'Resto entre amis', dateDebut: j(-6), heureDebut: '19:30', lieu: '[Restaurant]' })
   ].sort((a, z) => a.debut.localeCompare(z.debut));
 }
