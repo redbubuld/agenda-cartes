@@ -344,3 +344,9 @@ dialog#feuille::backdrop { background: rgba(20,20,25,.45); }
 .eclat { position: absolute; inset: 0; background: linear-gradient(110deg, transparent 30%, rgba(255,255,255,.35) 50%, transparent 70%); background-size: 250% 100%; animation: eclat 1.2s .3s ease-out both; pointer-events: none; }
 @keyframes eclat { from { background-position: 150% 0; } to { background-position: -100% 0; } }
 @media (prefers-reduced-motion: reduce) { .pulse, .carte.arrivee, .eclat { animation: none; } }
+
+/* Visionneuse du screen d'origine */
+.visionneuse { position: fixed; inset: 0; z-index: 60; background: rgba(10,10,12,.94); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px; padding: calc(16px + env(safe-area-inset-top)) 16px calc(20px + env(safe-area-inset-bottom)); touch-action: pinch-zoom; }
+.visionneuse img { max-width: 100%; max-height: calc(100vh - 140px); object-fit: contain; border-radius: 12px; background: #fff; }
+.visionneuse-boutons { display: flex; gap: 10px; width: min(420px, 100%); }
+.visionneuse-boutons .bouton { flex: 1; }

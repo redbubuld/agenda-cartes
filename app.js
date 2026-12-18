@@ -312,6 +312,16 @@ async function deposerScreen(fichier, nom) {
   });
   return { fileUrl: f.webViewLink, title: f.name, mimeType: f.mimeType, iconLink: f.iconLink || '', fileId: f.id };
 }
+// Le compte Google connecté : sert à ouvrir Drive, Agenda et Tasks directement sur le bon compte
+function retenirCompte(evs) {
+  const moi = evs.find((e) => (e.creator && e.creator.self && e.creator.email) || (e.organizer && e.organizer.self && e.organizer.email));
+  if (moi) stock.ecrire('compte', (moi.creator && moi.creator.self ? moi.creator.email : moi.organizer.email));
+}
+function lienCompte(url) {
+  const compte = stock.lire('compte', '');
+  if (!compte || !url) return url;
+  return url + (url.includes('?') ? '&' : '?') + 'authuser=' + encodeURIComponent(compte);
+}
 const cheminAgenda = () => `/calendars/${encodeURIComponent(reglages().agenda || 'primary')}/events`;
 
 // ---------- Conversion événement Google <-> carte ----------
@@ -498,6 +508,7 @@ async function charger(interactif = false) {
       page = r.nextPageToken;
     } while (page && ++tours < 10);
     const r = { items };
+    retenirCompte(r.items || []);
     etat.cartes = (r.items || []).filter((e) => e.status !== 'cancelled').map(versCarte);
     stock.ecrire('cache', etat.cartes);
   } catch (e) {
@@ -522,6 +533,7 @@ async function sauver(b) {
   const ev = b.id
     ? await google_('PATCH', `${cheminAgenda()}/${encodeURIComponent(b.id)}`, corps, options)
     : await google_('POST', cheminAgenda(), corps, options);
+  retenirCompte([ev]);
   const c = versCarte(ev);
   etat.cartes = [...etat.cartes.filter((x) => x.id !== c.id), c].sort((a, z) => a.debut.localeCompare(z.debut));
   stock.ecrire('cache', etat.cartes);
@@ -1034,7 +1046,7 @@ function vueDetail() {
             const n = joursAvant(dateLocale(c.d.tache.date));
             const etatTache = n > 0 ? `Prévue ${texteDans(n).toLowerCase()}` : n === 0 ? 'C’est aujourd’hui !' : `En retard de ${-n} jour${n < -1 ? 's' : ''}`;
             return `<div class="tache${n <= 0 ? ' urgente' : ''}">${svg(ICO.liste, 'currentColor', 18)}<span class="txt"><b>${esc(c.d.tache.titre)}</b><small>${esc(fmtJourLong.format(dateLocale(c.d.tache.date)))}${c.d.tache.heure ? ` · alerte à ${esc(c.d.tache.heure)}` : ''} · ${etatTache}</small></span></div>
-              <div class="boutons"><button class="bouton" data-action="changer-tache">Changer le jour ou l’heure</button><a class="bouton" href="https://tasks.google.com/" target="_blank" rel="noopener">Google Tasks</a></div>`;
+              <div class="boutons"><button class="bouton" data-action="changer-tache">Changer le jour ou l’heure</button><a class="bouton" href="${esc(lienCompte('https://tasks.google.com/'))}" target="_blank" rel="noopener">Google Tasks</a></div>`;
           })()
         : prise ? sousCarte(prise)
         : `<button class="bouton" data-action="creer-prise-rdv">${svg(ICO.plus, 'currentColor', 18)}Créer la tâche</button>`)}
@@ -1086,16 +1098,16 @@ function vueDetail() {
   }
   if (c.pieces.length) {
     blocs.push(`<div class="bloc"><div class="bloc-titre">${svg(ICO.image, T.couleur, 18)}Screen d’origine<span class="compte">${c.pieces.length}</span></div>
-      ${c.pieces.map((p) => `<a class="sous-carte" style="background:${T.couleur}14;text-decoration:none;color:inherit" href="${esc(p.fileUrl)}" target="_blank" rel="noopener">
+      ${c.pieces.map((p, i) => `<button class="sous-carte" style="background:${T.couleur}14" data-action="voir-piece" data-i="${i}">
         <span class="ico" style="background:${T.couleur}">${svg(p.mimeType === 'application/pdf' ? ICO.note : ICO.image, '#fff')}</span>
-        <span class="txt"><b>${esc(p.title)}</b><small>Ouvrir dans Google Drive</small></span></a>`).join('')}</div>`);
+        <span class="txt"><b>${esc(p.title)}</b><small>${p.mimeType === 'application/pdf' ? 'Ouvrir le PDF' : 'Afficher'}</small></span>${svg('M9 6l6 6-6 6', 'currentColor', 18)}</button>`).join('')}</div>`);
   }
   const lienCarte = lieuTexte ? `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(d.adresse || c.lieu)}` : '';
   blocs.push(`<div class="boutons">
     ${lienCarte ? `<button class="bouton noir" data-action="partir" data-id="${esc(c.id)}">${svg(ICO.itineraire, '#fff', 18)}Partir maintenant</button>` : ''}
     <button class="bouton" data-action="partager">${svg(ICO.partager, 'currentColor', 18)}Partager</button>
     ${joursAvant(new Date(c.debut)) >= 0 && !c.journee && c.type !== 'echeance' && !c.d.role ? `<button class="bouton" data-action="reporter">${svg(ICO.agenda, 'currentColor', 18)}Reporter</button>` : ''}
-    ${c.lien ? `<a class="bouton" href="${esc(c.lien)}" target="_blank" rel="noopener">${svg(ICO.agenda, 'currentColor', 18)}Google Agenda</a>` : ''}
+    ${c.lien ? `<a class="bouton" href="${esc(lienCompte(c.lien))}" target="_blank" rel="noopener">${svg(ICO.agenda, 'currentColor', 18)}Google Agenda</a>` : ''}
   </div>`);
   if (d.historique.length) {
     blocs.push(`<p class="histo"><b>Historique</b><br>${d.historique.slice(-8).reverse().map((h) => `${esc(fmtCourt.format(dateLocale(String(h.date))))} · ${esc(h.action)}`).join('<br>')}</p>`);
@@ -1141,14 +1153,31 @@ function activerGlisser() {
     }
   });
 }
-async function partagerCarte(c = etat.cartes.find((x) => x.id === etat.courante)) {
+function partagerCarte(c = etat.cartes.find((x) => x.id === etat.courante)) {
   if (!c) return;
+  if (!c.d.qrcode) { envoyerPartage(c, false); return; }
+  const f = $('#feuille');
+  f.innerHTML = `<div style="display:flex;flex-direction:column;gap:14px">
+    <h2 style="font-size:20px;font-weight:800">Inclure le code à présenter ?</h2>
+    <p class="aide">Avec le code, la personne qui reçoit l’image peut utiliser ton billet. Pratique pour donner une place, mais garde-le pour toi sinon.</p>
+    <div class="boutons"><button class="bouton" data-partage="avec">Avec le code</button><button class="bouton noir" data-partage="sans">Sans le code</button></div>
+    <button class="bouton" data-ajout="fermer">Annuler</button></div>`;
+  f.onclick = (e) => {
+    const b = e.target.closest('[data-partage]');
+    if (!b) return;
+    f.onclick = null; f.close();
+    envoyerPartage(c, b.dataset.partage === 'avec');
+  };
+  f.addEventListener('close', () => { f.onclick = null; }, { once: true });
+  if (!f.open) f.showModal();
+}
+async function envoyerPartage(c, avecCode) {
   const lieu = [c.lieu, c.d.adresse].filter(Boolean).join(', ');
   const lignes = [c.titre, quandTexte(c, true)];
   if (lieu) lignes.push('📍 ' + lieu, 'Itinéraire : https://www.google.com/maps/dir/?api=1&destination=' + encodeURIComponent(c.d.adresse || c.lieu));
   const texte = lignes.join('\n');
   try {
-    const blob = await imageDeCarte(c);
+    const blob = await imageDeCarte(c, { avecCode });
     const fichier = new File([blob], `${c.titre.replace(/[^\p{L}\p{N} _-]/gu, '').trim() || 'carte'}.png`, { type: 'image/png' });
     if (navigator.canShare && navigator.canShare({ files: [fichier] })) { await navigator.share({ files: [fichier], title: c.titre, text: texte }); return; }
     if (navigator.share) { await navigator.share({ title: c.titre, text: texte }); return; }
@@ -1156,6 +1185,43 @@ async function partagerCarte(c = etat.cartes.find((x) => x.id === etat.courante)
     try { await navigator.clipboard.writeText(texte); } catch {}
     toast('Image téléchargée et infos copiées.');
   } catch (e) { if (e && e.name !== 'AbortError') toast('Partage impossible : ' + e.message); }
+}
+// Afficher le screen d'origine directement dans l'app (pas de choix de compte Google)
+const cachePieces = new Map();
+async function ouvrirPiece(p) {
+  if (!p) return;
+  const ouvrirDrive = () => window.open(lienCompte(p.fileUrl), '_blank', 'noopener');
+  if (!p.fileId) { ouvrirDrive(); return; }
+  try {
+    let url = cachePieces.get(p.fileId);
+    if (!url) {
+      etat.chargement = 'Ouverture du document…'; afficher();
+      if (!jetonValide()) await connecterGoogle();
+      const r = await fetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(p.fileId)}?alt=media`, { headers: { Authorization: 'Bearer ' + jetonGoogle.valeur } });
+      if (!r.ok) throw new Error('Drive ' + r.status);
+      url = URL.createObjectURL(await r.blob());
+      cachePieces.set(p.fileId, url);
+      etat.chargement = null; afficher();
+    }
+    if (p.mimeType === 'application/pdf') {
+      // Le PDF s'ouvre avec la visionneuse du téléphone
+      const a = document.createElement('a'); a.href = url; a.download = p.title || 'document.pdf'; a.target = '_blank'; a.click();
+      return;
+    }
+    const o = document.createElement('div');
+    o.className = 'visionneuse';
+    o.innerHTML = `<img src="${url}" alt="${esc(p.title)}"><div class="visionneuse-boutons"><button class="bouton" data-v="drive">Google Drive</button><button class="bouton noir" data-v="fermer">Fermer</button></div>`;
+    o.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-v]');
+      if (!b) return;
+      if (b.dataset.v === 'drive') ouvrirDrive();
+      o.remove();
+    });
+    document.body.appendChild(o);
+  } catch {
+    etat.chargement = null; afficher();
+    ouvrirDrive();
+  }
 }
 let verrouEcran = null;
 async function ouvrirQRPleinEcran(texte, titre) {
@@ -1726,6 +1792,7 @@ app.addEventListener('click', async (e) => {
   else if (a === 'reprendre-non') { await modifierCarte(etat.courante, (b) => { b.d.suivi = 'non'; }, null); }
 
   else if (a === 'partager') { partagerCarte(); }
+  else if (a === 'voir-piece') { const c = etat.cartes.find((x) => x.id === etat.courante); if (c) ouvrirPiece(c.pieces[Number(el.dataset.i)]); }
   else if (a === 'pas-annulation') { etat.scan.annulation = false; orienterScan(etat.scan.brouillon); afficher(); window.scrollTo(0, 0); }
   else if (a === 'reparer') { await modifierCarte(etat.courante, () => {}, 'Réparée depuis la copie de sécurité'); toast('Carte réparée ✓'); }
   else if (a === 'reporter') { ouvrirReporter(etat.cartes.find((x) => x.id === etat.courante)); }
@@ -2084,44 +2151,127 @@ function confettis(couleurs) {
   })(debut);
 }
 
-// Image de la carte pour le partage (sans le code, qui reste privé)
-async function imageDeCarte(c) {
-  const T = typeDe(c.type), W = 1080, H = 1080;
+// Image de la carte pour le partage : un vrai billet avec toutes les infos
+async function imageDeCarte(c, options = {}) {
+  const avecCode = !!options.avecCode && !!c.d.qrcode;
+  const T = typeDe(c.type), W = 1080, H = 1350;
   const cv = document.createElement('canvas'); cv.width = W; cv.height = H;
   const ctx = cv.getContext('2d');
-  try { await document.fonts.load('800 60px "Plus Jakarta Sans"'); } catch {}
+  try { await document.fonts.load('800 60px "Plus Jakarta Sans"'); await document.fonts.load('600 30px "Plus Jakarta Sans"'); } catch {}
   const police = (poids, taille) => `${poids} ${taille}px "Plus Jakarta Sans", system-ui, sans-serif`;
   const arrondi = (x, y, w, h, r) => { ctx.beginPath(); ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r); ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath(); };
+  const lignesDe = (texte, largeur, max) => {
+    const mots = String(texte).split(/\s+/); const res = []; let cour = '';
+    mots.forEach((m) => { const essai = cour ? cour + ' ' + m : m; if (ctx.measureText(essai).width > largeur && cour) { res.push(cour); cour = m; } else cour = essai; });
+    if (cour) res.push(cour);
+    if (res.length > max) { res.length = max; res[max - 1] = res[max - 1].replace(/\s*\S*$/, '') + '…'; }
+    return res;
+  };
+  // Fond et carte
   ctx.fillStyle = '#F4F1EC'; ctx.fillRect(0, 0, W, H);
-  const X = 70, Y = 200, CW = W - 140, CH = 640;
-  ctx.save(); ctx.shadowColor = 'rgba(0,0,0,.18)'; ctx.shadowBlur = 50; ctx.shadowOffsetY = 20;
+  const X = 56, Y = 56, CW = W - 112, CH = H - 150, P = 64;
+  ctx.save(); ctx.shadowColor = 'rgba(0,0,0,.2)'; ctx.shadowBlur = 60; ctx.shadowOffsetY = 24;
   arrondi(X, Y, CW, CH, 60); ctx.fillStyle = T.couleur; ctx.fill(); ctx.restore();
   ctx.save(); arrondi(X, Y, CW, CH, 60); ctx.clip();
   try {
     const img = new Image();
     img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(motif(c.type, 420, c.titre).replace('class="motif" ', ''));
     await img.decode();
-    ctx.drawImage(img, X + CW - 470, Y - 60, 546, 420);
+    ctx.drawImage(img, X + CW - 500, Y - 70, 546, 420);
   } catch {}
   ctx.restore();
-  ctx.fillStyle = '#fff'; ctx.textBaseline = 'top';
-  ctx.globalAlpha = 0.9; ctx.font = police(700, 34); ctx.fillText(T.nom.toUpperCase(), X + 60, Y + 70); ctx.globalAlpha = 1;
-  ctx.font = police(800, 84);
-  const mots = c.titre.split(/\s+/); let lignes = [], cour = '';
-  mots.forEach((m) => { const essai = cour ? cour + ' ' + m : m; if (ctx.measureText(essai).width > CW - 120 && cour) { lignes.push(cour); cour = m; } else cour = essai; });
-  lignes.push(cour); lignes = lignes.slice(0, 2);
-  lignes.forEach((l, i) => ctx.fillText(l, X + 60, Y + 125 + i * 96));
-  let y = Y + 125 + lignes.length * 96 + 30;
-  ctx.font = police(800, 46); ctx.fillText((c.type === 'echeance' ? 'Expire le ' : '') + quandTexte(c, true), X + 60, y, CW - 120); y += 70;
-  if (c.lieu || c.d.adresse) { ctx.globalAlpha = 0.92; ctx.font = police(600, 36); ctx.fillText(c.lieu || c.d.adresse, X + 60, y, CW - 120); ctx.globalAlpha = 1; }
+  ctx.textBaseline = 'top'; ctx.fillStyle = '#fff';
+  let y = Y + 62;
+  // Type + « dans X jours »
+  ctx.font = police(800, 30); ctx.globalAlpha = 0.9; ctx.fillText(T.nom.toUpperCase(), X + P, y); ctx.globalAlpha = 1;
   const n = joursAvant(new Date(c.debut));
   if (n >= 0) {
-    const t = texteDans(n); ctx.font = police(800, 34);
-    const w = ctx.measureText(t).width + 56;
-    arrondi(X + 60, Y + CH - 110, w, 64, 22); ctx.fillStyle = '#FFE08A'; ctx.fill();
-    ctx.fillStyle = '#3D2E00'; ctx.fillText(t, X + 88, Y + CH - 94);
+    const t = texteDans(n); ctx.font = police(800, 30);
+    const w = ctx.measureText(t).width + 44;
+    arrondi(X + CW - P - w, y - 12, w, 56, 20); ctx.fillStyle = '#FFE08A'; ctx.fill();
+    ctx.fillStyle = '#3D2E00'; ctx.fillText(t, X + CW - P - w + 22, y + 1); ctx.fillStyle = '#fff';
   }
-  ctx.fillStyle = '#5E5A54'; ctx.font = police(600, 30); ctx.fillText('Agenda Cartes', X, H - 110);
+  y += 62;
+  // Titre
+  ctx.font = police(800, 84);
+  lignesDe(c.titre, CW - 2 * P, 2).forEach((l) => { ctx.fillText(l, X + P, y); y += 96; });
+  y += 16;
+  // Date en grand + heure
+  const deb = new Date(c.debut), fin = new Date(c.fin);
+  const plusieursJours = ymd(deb) !== ymd(fin);
+  ctx.font = police(800, 150); ctx.fillText(String(deb.getDate()), X + P, y - 10);
+  const lJour = ctx.measureText(String(deb.getDate())).width;
+  ctx.font = police(800, 42);
+  ctx.fillText(new Intl.DateTimeFormat('fr-BE', { weekday: 'long' }).format(deb), X + P + lJour + 30, y + 14);
+  ctx.globalAlpha = 0.92; ctx.font = police(600, 38);
+  ctx.fillText(new Intl.DateTimeFormat('fr-BE', { month: 'long', year: 'numeric' }).format(deb), X + P + lJour + 30, y + 66); ctx.globalAlpha = 1;
+  ctx.font = police(800, 46); ctx.textAlign = 'right';
+  const horaire = plusieursJours ? `→ ${fmtCourt.format(fin)}` : c.journee ? 'Journée' : `${hm(deb)} – ${hm(fin)}`;
+  ctx.fillText(horaire, X + CW - P, y + 40); ctx.textAlign = 'left';
+  y += 170;
+  // Séparation façon ticket
+  ctx.save(); ctx.strokeStyle = 'rgba(255,255,255,.45)'; ctx.lineWidth = 4; ctx.setLineDash([16, 14]);
+  ctx.beginPath(); ctx.moveTo(X + 40, y); ctx.lineTo(X + CW - 40, y); ctx.stroke(); ctx.restore();
+  ctx.fillStyle = '#F4F1EC';
+  ctx.beginPath(); ctx.arc(X, y, 26, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.arc(X + CW, y, 26, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#fff';
+  y += 44;
+  // Infos en grille
+  const infos = [];
+  if (c.lieu) infos.push(['Lieu', c.lieu, true]);
+  if (c.d.adresse) infos.push(['Adresse', c.d.adresse, true]);
+  if (c.d.reference) infos.push(['Référence', c.d.reference]);
+  if (c.d.telephone) infos.push(['Téléphone', c.d.telephone]);
+  Object.entries(c.d.champs || {}).forEach(([k, v]) => { if (!/@/.test(String(v))) infos.push([k, String(v)]); });
+  if (c.rappels.length) infos.push(['Rappels', c.rappels.slice().sort((a, z) => z - a).map(nomRappel).join(', ')]);
+  const colW = (CW - 2 * P - 40) / 2;
+  let col = 0;
+  const basInfos = Y + CH - (avecCode ? 330 : 190);
+  for (const [k, v, large] of infos) {
+    if (large && col === 1) { col = 0; y += 104; }
+    const x = X + P + (large ? 0 : col * (colW + 40)), w = large ? CW - 2 * P : colW;
+    ctx.font = police(800, 24); ctx.globalAlpha = 0.8; ctx.fillText(k.toUpperCase(), x, y); ctx.globalAlpha = 1;
+    ctx.font = police(700, 36);
+    const ls = lignesDe(v, w, large ? 2 : 1);
+    ls.forEach((l, i) => ctx.fillText(l, x, y + 34 + i * 42));
+    const h = 34 + ls.length * 42 + 26;
+    if (large) { y += h; col = 0; } else if (col === 0) { col = 1; } else { col = 0; y += h; }
+    if (y > basInfos - 120) break;
+  }
+  if (col === 1) y += 104;
+  // Notes
+  if (c.d.notes && y < basInfos - 90) {
+    ctx.font = police(600, 32);
+    const ls = lignesDe(c.d.notes.replace(/\n+/g, ' · '), CW - 2 * P - 56, Math.max(1, Math.min(3, Math.floor((basInfos - y - 40) / 42))));
+    const hBloc = 36 + ls.length * 42;
+    arrondi(X + P, y, CW - 2 * P, hBloc, 26); ctx.fillStyle = 'rgba(255,255,255,.16)'; ctx.fill();
+    ctx.fillStyle = '#fff'; ls.forEach((l, i) => ctx.fillText(l, X + P + 28, y + 20 + i * 42));
+    y += hBloc + 24;
+  }
+  // Code à présenter (seulement si demandé)
+  if (avecCode && window.qrcode) {
+    const taille = 250, qx = X + P, qy = Y + CH - taille - 64;
+    arrondi(qx, qy, taille, taille, 26); ctx.fillStyle = '#fff'; ctx.fill();
+    try {
+      const q = qrcode(0, 'M'); q.addData(c.d.qrcode); q.make();
+      const nb = q.getModuleCount(), cell = (taille - 36) / nb;
+      ctx.fillStyle = '#1B1B1F';
+      for (let r = 0; r < nb; r++) for (let k = 0; k < nb; k++) if (q.isDark(r, k)) ctx.fillRect(qx + 18 + k * cell, qy + 18 + r * cell, Math.ceil(cell), Math.ceil(cell));
+    } catch {}
+    ctx.fillStyle = '#fff'; ctx.font = police(800, 34); ctx.fillText('Code à présenter', qx + taille + 40, qy + 70);
+    ctx.font = police(600, 28); ctx.globalAlpha = 0.9;
+    lignesDe(c.d.qrcode, CW - 2 * P - taille - 40, 2).forEach((l, i) => ctx.fillText(l, qx + taille + 40, qy + 120 + i * 36));
+    ctx.globalAlpha = 1;
+  } else if (c.lieu || c.d.adresse) {
+    // Petit rappel d'itinéraire en bas de carte
+    ctx.font = police(700, 30); ctx.globalAlpha = 0.9;
+    ctx.fillText('📍 Itinéraire : ' + (c.d.adresse || c.lieu), X + P, Y + CH - 96, CW - 2 * P); ctx.globalAlpha = 1;
+  }
+  // Pied
+  ctx.fillStyle = '#5E5A54'; ctx.font = police(700, 28); ctx.fillText('Agenda Cartes', X + 8, H - 70);
+  ctx.textAlign = 'right'; ctx.font = police(600, 26);
+  ctx.fillText(`Partagé le ${fmtCourt.format(new Date())}`, W - X - 8, H - 70); ctx.textAlign = 'left';
   return new Promise((ok) => cv.toBlob(ok, 'image/png'));
 }
 
