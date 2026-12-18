@@ -221,3 +221,19 @@ dialog#feuille::backdrop { background: rgba(20,20,25,.45); }
 .suggestions { border: 2px dashed #5B3FC4; }
 .suggestions .puce { white-space: normal; height: auto; min-height: 36px; padding: 6px 12px; text-align: left; }
 .suggestions .puce { max-width: 100%; }
+
+/* Pile style Wallet : la carte la plus proche devant, les suivantes glissées derrière */
+.pile { display: flex; flex-direction: column; }
+.pile > .carte { position: relative; box-shadow: 0 6px 16px rgba(0,0,0,.14); }
+.pile > .carte:first-child { z-index: 101; }
+.carte.compacte { margin-top: -30px; padding: 40px 16px 14px; border-radius: 0 0 22px 22px; gap: 0; }
+.carte.compacte .motif { top: auto; bottom: -40px; right: -20px; }
+.ligne-compacte { display: flex; align-items: center; gap: 12px; position: relative; }
+.ligne-compacte .ico { width: 36px; height: 36px; border-radius: 10px; background: rgba(255,255,255,.2); display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
+.ligne-compacte .txt { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.ligne-compacte .nom { font-size: 16px; font-weight: 800; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ligne-compacte .quand-c { font-size: 13px; font-weight: 600; opacity: .95; }
+.ligne-compacte .badge { flex-shrink: 0; }
+.pile > .carte { animation: entree-pile .25s ease-out both; }
+@keyframes entree-pile { from { transform: translateY(-12px); opacity: .6; } }
+@media (prefers-reduced-motion: reduce) { .pile > .carte { animation: none; } }

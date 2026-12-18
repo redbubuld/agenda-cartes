@@ -82,7 +82,7 @@ function motifGenere(titre, taille) {
   let contenu = '';
   const nb = 3 + Math.floor(r() * 2);
   for (let i = 0; i < nb; i++) contenu += formes[Math.floor(r() * formes.length)]();
-  if (r() < 0.35) contenu += `<circle cx="${entre(120, 180).toFixed(1)}" cy="${entre(15, 60).toFixed(1)}" r="${entre(8, 15).toFixed(1)}" fill="#FFE08A"/>`;
+  if (r() < 0.35) contenu += `<circle cx="${entre(120, 180).toFixed(1)}" cy="${entre(48, 80).toFixed(1)}" r="${entre(8, 14).toFixed(1)}" fill="#FFE08A"/>`;
   return `<svg class="motif" aria-hidden="true" width="${taille * 1.3}" height="${taille}" viewBox="0 0 200 150">${contenu}</svg>`;
 }
 function motif(type, taille = 150, titre = '') {
@@ -166,12 +166,13 @@ const etat = {
   mois: new Date(new Date().getFullYear(), new Date().getMonth(), 1),
   jourChoisi: null,
   anneesOuvertes: [],
+  pileOuverte: false,
   file: [],                // screens en attente (scan de plusieurs fichiers)
   fileTotal: 0,
   besoinConnexion: false
 };
 const MODELE_DEFAUT = 'gemini-3.5-flash-lite';
-const reglages = () => ({ clientId: '', geminiKey: '', modele: MODELE_DEFAUT, agenda: 'primary', theme: 'auto', couleurs: true, garderScreen: false, ...stock.lire('reglages', {}) });
+const reglages = () => ({ clientId: '', geminiKey: '', modele: MODELE_DEFAUT, agenda: 'primary', theme: 'auto', pile: true, couleurs: true, garderScreen: false, ...stock.lire('reglages', {}) });
 function appliquerTheme() {
   const t = reglages().theme;
   if (t === 'auto') delete document.documentElement.dataset.theme; else document.documentElement.dataset.theme = t;
@@ -699,6 +700,18 @@ function vueMois(cartes) {
     ${etat.jourChoisi ? `<span class="section-titre">${esc(fmtJourLong.format(dateLocale(etat.jourChoisi)))}</span>
       ${duJour.length ? `<div class="liste">${duJour.map(vueCarte).join('')}</div>` : '<p class="aide">Rien ce jour-là.</p>'}` : '<p class="aide">Touche un jour pour voir ses cartes.</p>'}`;
 }
+// Carte rangée dans la pile (style Wallet) : seule sa bande du bas dépasse, avec l'essentiel bien lisible
+function vueCarteCompacte(c, rang) {
+  const T = typeDe(c.type);
+  const n = joursAvant(new Date(c.debut));
+  const retrait = Math.min(rang, 3) * 5;
+  return `<button class="carte compacte" style="background:${T.couleur};z-index:${100 - rang};margin-left:${retrait}px;margin-right:${retrait}px;width:calc(100% - ${retrait * 2}px)" data-action="ouvrir" data-id="${esc(c.id)}">
+    ${motif(c.type, 110, c.titre)}
+    <span class="ligne-compacte"><span class="ico">${svg(T.icone, '#fff', 20)}</span>
+      <span class="txt"><span class="nom">${esc(c.titre)}</span><span class="quand-c">${esc(quandTexte(c))}</span></span>
+      <span class="badge">${esc(texteDans(n))}</span></span>
+  </button>`;
+}
 function vueListe() {
   const r = reglages();
   const pret = DEMO || (r.clientId && r.geminiKey);
@@ -751,7 +764,16 @@ function vueListe() {
       } else if (!aVenirTout.length && !passees.length && !duJour.length) {
         corps += `<div class="vide"><h2>Aucune carte pour l’instant</h2><p>Fais une capture d’écran d’une confirmation ou d’un billet, puis touche « Scanner un screen ». Tu peux aussi partager une image ou un PDF vers l’app depuis ta galerie.</p></div>`;
       }
-      if (aVenir.length) corps += `<span class="section-titre">À venir</span><div class="liste">${aVenir.map(vueCarte).join('')}</div>`;
+      if (aVenir.length) {
+        const empiler = reglages().pile && aVenir.length > 1 && !q;
+        if (empiler && !etat.pileOuverte) {
+          corps += `<span class="section-titre">À venir</span><div class="pile">${vueCarte(aVenir[0])}${aVenir.slice(1).map((c, i) => vueCarteCompacte(c, i + 1)).join('')}</div>
+            <button class="pointille" data-action="pile">Déplier les ${aVenir.length} cartes</button>`;
+        } else {
+          corps += `<span class="section-titre">À venir</span><div class="liste">${aVenir.map(vueCarte).join('')}</div>`;
+          if (empiler) corps += `<button class="pointille" data-action="pile">Empiler les cartes</button>`;
+        }
+      }
       if (echeances.length) corps += `<span class="section-titre">Échéances</span><div class="liste">${echeances.map(vueCarte).join('')}</div>`;
       if (passees.length) {
         // Archives rangées par année (ouvertes automatiquement pendant une recherche)
@@ -1082,6 +1104,7 @@ function vueReglages() {
           ${[['auto', 'Automatique'], ['clair', 'Clair'], ['sombre', 'Sombre']].map(([v, t]) => `<label class="puce"><input type="radio" name="theme" value="${v}" ${r.theme === v ? 'checked' : ''}>${t}</label>`).join('')}
         </div>
         <p class="aide">« Automatique » suit le réglage de ton téléphone.</p>
+        <label class="coche"><input type="checkbox" name="pile" ${r.pile ? 'checked' : ''}><span>Empiler les cartes à venir (style Google Wallet)</span></label>
       </div>
       ${blocInstallation(false)}
       <button type="submit" class="bouton noir" style="min-height:54px">Enregistrer les réglages</button>
@@ -1243,6 +1266,7 @@ app.addEventListener('click', async (e) => {
   else if (a === 'jour') { etat.jourChoisi = el.dataset.jour; afficher(); }
   else if (a === 'annee') { const y = el.dataset.annee; etat.anneesOuvertes = etat.anneesOuvertes.includes(y) ? etat.anneesOuvertes.filter((x) => x !== y) : [...etat.anneesOuvertes, y]; afficher(); }
   else if (a === 'recolorer') { await recolorerTout(); }
+  else if (a === 'pile') { etat.pileOuverte = !etat.pileOuverte; afficher(); }
   else if (a === 'suggestion') {
     const liste = el.dataset.liste, i = Number(el.dataset.i);
     await modifierCarte(etat.courante, (b) => {
@@ -1333,6 +1357,7 @@ app.addEventListener('submit', async (e) => {
     if (!r.modele) r.modele = MODELE_DEFAUT;
     r.theme = (f.querySelector('input[name=theme]:checked') || {}).value || 'auto';
     r.couleurs = f.elements.couleurs.checked;
+    r.pile = f.elements.pile.checked;
     const avantDrive = r.garderScreen;
     r.garderScreen = f.elements.garderScreen.checked;
     if (r.garderScreen && !avantDrive) etat.besoinConnexion = true;
