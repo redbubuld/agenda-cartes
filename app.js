@@ -83,7 +83,7 @@ function motifGenere(titre, taille) {
   const nb = 3 + Math.floor(r() * 2);
   for (let i = 0; i < nb; i++) contenu += formes[Math.floor(r() * formes.length)]();
   if (r() < 0.35) contenu += `<circle cx="${entre(120, 180).toFixed(1)}" cy="${entre(48, 80).toFixed(1)}" r="${entre(8, 14).toFixed(1)}" fill="#FFE08A"/>`;
-  return `<svg class="motif" aria-hidden="true" width="${taille * 1.3}" height="${taille}" viewBox="0 0 200 150">${contenu}</svg>`;
+  return `<svg xmlns="http://www.w3.org/2000/svg" class="motif" aria-hidden="true" width="${taille * 1.3}" height="${taille}" viewBox="0 0 200 150">${contenu}</svg>`;
 }
 function motif(type, taille = 150, titre = '') {
   if (titre) return motifGenere(titre, taille);
@@ -167,15 +167,19 @@ const etat = {
   jourChoisi: null,
   anneesOuvertes: [],
   pileOuverte: false,
+  chargementListe: false,  // silhouettes pendant la mise à jour
+  lecture: null,           // carte qui se remplit pendant la lecture du screen
+  scrollListe: 0,
   file: [],                // screens en attente (scan de plusieurs fichiers)
   fileTotal: 0,
   besoinConnexion: false
 };
 const MODELE_DEFAUT = 'gemini-3.5-flash-lite';
-const reglages = () => ({ clientId: '', geminiKey: '', modele: MODELE_DEFAUT, agenda: 'primary', theme: 'auto', pile: true, couleurs: true, garderScreen: false, ...stock.lire('reglages', {}) });
+const reglages = () => ({ clientId: '', geminiKey: '', modele: MODELE_DEFAUT, agenda: 'primary', theme: 'auto', pile: true, teinte: true, compact: false, couleurs: true, garderScreen: false, ...stock.lire('reglages', {}) });
 function appliquerTheme() {
   const t = reglages().theme;
   if (t === 'auto') delete document.documentElement.dataset.theme; else document.documentElement.dataset.theme = t;
+  document.documentElement.classList.toggle('dense', !!reglages().compact);
   const sombre = t === 'sombre' || (t === 'auto' && matchMedia('(prefers-color-scheme: dark)').matches);
   const m = document.querySelector('meta[name=theme-color]'); if (m) m.content = sombre ? '#141416' : '#F4F1EC';
 }
@@ -495,9 +499,13 @@ async function lireCode(bitmap, canvas, ctx) {
   } catch { /* aucun code lisible */ }
   return null;
 }
-async function analyserAvecGemini(base64, mime = 'image/jpeg') {
+async function analyserAvecGemini(base64, mime = 'image/jpeg', progres = null) {
   const { geminiKey, modele } = reglages();
   if (DEMO && !geminiKey) {
+    if (progres) {
+      const faux = '{"titre": "Billet de musée", "type": "sortie", "date_debut": "' + ajouterJours(ymd(new Date()), 30) + '", "heure_debut": "10:00", "lieu": "Musée [Nom]"';
+      for (let k = 10; k <= faux.length; k += 12) { progres(faux.slice(0, k)); await new Promise((ok) => setTimeout(ok, 90)); }
+    }
     return { titre: 'Billet de musée', type: 'sortie', date_debut: ajouterJours(ymd(new Date()), 30), heure_debut: '10:00', date_fin: null, heure_fin: null,
       lieu: 'Musée [Nom]', adresse: null, reference: 'MU-48213', telephone: null, qrcode: null, notes: 'Entrée côté parc', champs: { Tarif: 'Adulte' }, incertains: ['adresse'],
       recurrence_mois: null,
@@ -522,7 +530,7 @@ Aujourd'hui nous sommes le ${ymd(new Date())}. Réponds UNIQUEMENT avec un objet
 ÉCHÉANCES : si l'image est un document avec une date d'expiration ou de fin (passeport, carte d'identité, permis, carte de séjour, assurance, contrôle technique, abonnement, garantie, contrat), mets type "echeance", date_debut = la date d'expiration, heure_debut = null, et un titre comme "Passeport expire" ou "Contrôle technique à refaire". Pour un ticket de caisse, la date de fin de garantie si elle est indiquée.
 CONFIDENTIALITÉ : ne recopie JAMAIS le numéro d'un document d'identité, d'un permis, d'une carte bancaire ou d'un compte (mets null à la place).
 Si l'année manque, prends la prochaine date à venir. N'invente rien : mets null si l'info n'apparaît pas.`;
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modele || MODELE_DEFAUT)}:generateContent`;
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modele || MODELE_DEFAUT)}:streamGenerateContent?alt=sse`;
   const appel = (rapide) => fetch(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'x-goog-api-key': geminiKey },
@@ -543,17 +551,38 @@ Si l'année manque, prends la prochaine date à venir. N'invente rien : mets nul
     if (r.status === 404) throw new Error('Modèle Gemini introuvable : vérifie son nom dans les réglages.');
     throw new Error(`Gemini a répondu ${r.status}.`);
   }
-  const j = await r.json();
-  const texte = (j.candidates?.[0]?.content?.parts || []).map((p) => p.text || '').join('').replace(/^```(json)?|```$/g, '').trim();
+  // La réponse arrive par morceaux : on affiche les infos au fur et à mesure
+  const lecteur = r.body.getReader(), dec = new TextDecoder();
+  let tampon = '', brut = '';
+  for (;;) {
+    const { done, value } = await lecteur.read();
+    if (done) break;
+    tampon += dec.decode(value, { stream: true });
+    let i;
+    while ((i = tampon.indexOf('\n')) >= 0) {
+      const ligne = tampon.slice(0, i).trim(); tampon = tampon.slice(i + 1);
+      if (!ligne.startsWith('data:')) continue;
+      try {
+        const j = JSON.parse(ligne.slice(5));
+        brut += (j.candidates?.[0]?.content?.parts || []).filter((p) => !p.thought).map((p) => p.text || '').join('');
+        if (progres) progres(brut);
+      } catch { /* morceau incomplet */ }
+    }
+  }
+  const texte = brut.replace(/^```(json)?|```$/g, '').trim();
   try { return JSON.parse(texte); } catch { throw new Error('La réponse de Gemini est illisible. Réessaie.'); }
 }
 async function traiterImage(fichier) {
   const n = etat.fileTotal - etat.file.length;
-  etat.chargement = etat.fileTotal > 1 ? `Lecture du screen ${n} / ${etat.fileTotal}…` : 'Lecture du screen…';
+  etat.lecture = { rang: etat.fileTotal > 1 ? `Screen ${n} / ${etat.fileTotal}` : '' };
   afficher();
   try {
     const img = await preparerImage(fichier);
-    const [code, ia] = await Promise.all([img.pdf ? null : lireCode(img.bitmap, img.canvas, img.ctx), analyserAvecGemini(img.base64, img.mime)]);
+    const [code, ia] = await Promise.all([img.pdf ? null : lireCode(img.bitmap, img.canvas, img.ctx), analyserAvecGemini(img.base64, img.mime, (brut) => {
+      ['titre', 'type', 'date_debut', 'heure_debut', 'lieu'].forEach((k) => { const v = champPartiel(brut, k); if (v !== null) etat.lecture[k] = v; });
+      majChargement();
+    })]);
+    vibrer(10);
     const type = TYPES[ia.type] ? ia.type : 'autre';
     const nbInfos = ['titre', 'date_debut', 'heure_debut', 'lieu', 'adresse', 'reference', 'telephone', 'notes'].filter((k) => ia[k]).length + Object.keys(ia.champs || {}).length + (code ? 1 : 0);
     const b = {
@@ -578,11 +607,11 @@ async function traiterImage(fichier) {
     etat.scan = { brouillon: b, apercu: img.apercu, pdf: !!img.pdf, code, nbInfos, rang: etat.fileTotal > 1 ? `${n} / ${etat.fileTotal}` : '' };
     // Cartes auxquelles ce scan pourrait se rattacher
     const candidats = cartesCandidates(b);
-    etat.chargement = null;
+    etat.chargement = null; etat.lecture = null;
     if (candidats.length || etat.cibleScan) { etat.vue = 'rattacher'; }
     else { etat.brouillon = b; etat.vue = 'verifier'; }
   } catch (e) {
-    etat.chargement = null;
+    etat.chargement = null; etat.lecture = null;
     toast(e.message, 7000);
     if (etat.file.length) { afficher(); return suivantDansFile(); }
   }
@@ -615,9 +644,8 @@ function afficher() {
   else if (etat.vue === 'verifier') html = vueVerifier();
   else if (etat.vue === 'reglages') html = vueReglages();
   app.innerHTML = html;
-  const ch = $('#chargement');
-  if (etat.chargement) { ch.innerHTML = `<div class="chargement-boite"><div class="rouage"></div><span>${esc(etat.chargement)}</span></div>`; ch.hidden = false; }
-  else { ch.hidden = true; ch.innerHTML = ''; }
+  majChargement();
+  appliquerTeinte();
   document.querySelectorAll('.qr-auto').forEach((z) => dessinerQR(z));
   if (etat.vue === 'detail') activerGlisser();
 }
@@ -639,13 +667,15 @@ function vueCarte(c) {
   const ajouts = enfants + c.d.idees.length + c.d.astuces.length + c.d.checklist.length;
   const badges = [];
   if (!passee && c.rappels.length) badges.push(`<span class="badge jaune">Rappel ${esc(nomRappel(Math.max(...c.rappels)).toLowerCase())}</span>`);
-  if (!passee) badges.push(`<span class="badge">${esc(texteDans(n))}</span>`);
+  if (!passee) badges.push(`<span class="badge b-dans">${esc(texteDans(n))}</span>`);
   if (c.d.qrcode) badges.push('<span class="badge">Code</span>');
   if (ajouts) badges.push(`<span class="badge">${ajouts} ajout${ajouts > 1 ? 's' : ''}</span>`);
-  return `<button class="carte${passee ? ' passee' : ''}" style="background:${T.couleur}" data-action="ouvrir" data-id="${esc(c.id)}">
+  const ticket = c.type === 'sortie' || c.type === 'voyage';
+  return `<button class="carte${passee ? ' passee' : ''}${ticket ? ' ticket' : ''}" style="background:${T.couleur};view-transition-name:${nomTransition(c.id)}" data-action="ouvrir" data-id="${esc(c.id)}">
     ${motif(c.type, 150, c.titre)}
     <span class="haut"><span class="ico">${svg(T.icone, '#fff', 22)}</span>
       <span style="display:flex;flex-direction:column;min-width:0"><span class="type">${esc(T.nom)}</span><span class="nom">${esc(c.titre)}</span></span></span>
+    ${ticket ? '<span class="ticket-sep" aria-hidden="true"><i class="g"></i><i class="d"></i></span>' : ''}
     <span class="quand">${c.type === 'echeance' ? 'Expire le ' : ''}${esc(quandTexte(c))}</span>
     ${c.lieu || c.d.adresse ? `<span class="ou">${esc(c.lieu || c.d.adresse)}</span>` : ''}
     ${badges.length ? `<span class="badges">${badges.join('')}</span>` : ''}
@@ -658,15 +688,30 @@ function vueCarteJourJ(c) {
   const parent = c.parent ? etat.cartes.find((x) => x.id === c.parent) : null;
   const deb = new Date(c.debut);
   const avant = !c.journee && deb > new Date();
-  return `<div class="jourj" style="background:${T.couleur}">
-    ${motif(c.type, 170, c.titre)}
-    <button class="jourj-haut" data-action="ouvrir" data-id="${esc(c.id)}">
-      <span class="type">${esc(T.nom)}${parent ? ` · ${esc(parent.titre)}` : ''}</span>
+  const tete = `<span class="type">${esc(T.nom)}${parent ? ` · ${esc(parent.titre)}` : ''}</span>
       <span class="nom">${esc(c.titre)}</span>
-      <span class="quand">${c.journee ? esc(quandTexte(c)) : `${avant ? 'À' : 'Depuis'} ${hm(deb)}`}${c.lieu ? ` · ${esc(c.lieu)}` : ''}</span>
-    </button>
-    ${c.d.qrcode ? `<button class="zone-qr qr-auto" data-action="qr-plein" data-titre="${esc(c.titre)}" data-texte="${esc(c.d.qrcode)}" aria-label="Afficher le code en plein écran"></button>` : ''}
-    ${c.lieu || c.d.adresse ? `<button class="bouton jourj-partir" data-action="partir" data-id="${esc(c.id)}">${svg(ICO.itineraire, 'currentColor', 18)}Partir maintenant</button>` : ''}
+      <span class="quand">${c.journee ? esc(quandTexte(c)) : `${avant ? 'À' : 'Depuis'} ${hm(deb)}`}${c.lieu ? ` · ${esc(c.lieu)}` : ''}</span>`;
+  const partir = c.lieu || c.d.adresse ? `<button class="bouton jourj-partir" data-action="partir" data-id="${esc(c.id)}">${svg(ICO.itineraire, 'currentColor', 18)}Partir</button>` : '';
+  const details = `<button class="bouton jourj-partir" data-action="ouvrir" data-id="${esc(c.id)}">Détails</button>`;
+  if (!c.d.qrcode) {
+    return `<div class="jourj" style="background:${T.couleur};view-transition-name:${nomTransition(c.id)}">${motif(c.type, 170, c.titre)}
+      <button class="jourj-haut" data-action="ouvrir" data-id="${esc(c.id)}">${tete}</button>
+      <div class="jourj-boutons">${partir}${details}</div></div>`;
+  }
+  return `<div class="jourj-flip" style="view-transition-name:${nomTransition(c.id)}">
+    <div class="faces">
+      <div class="face jourj" style="background:${T.couleur}">${motif(c.type, 170, c.titre)}
+        <button class="jourj-haut" data-action="retourner" aria-label="Retourner la carte pour afficher le code">${tete}
+          <span class="indice">${svg(ICO.actualiser, '#fff', 16)}Touche pour afficher le code</span></button>
+        <span class="grande-heure" aria-hidden="true">${c.journee ? 'Aujourd’hui' : hm(deb)}</span>
+        <div class="jourj-boutons">${partir}${details}</div>
+      </div>
+      <div class="face arriere jourj" style="background:${T.couleur}" aria-hidden="true">
+        <span class="nom-dos">${esc(c.titre)}</span>
+        <button class="zone-qr qr-auto" data-action="qr-plein" data-titre="${esc(c.titre)}" data-texte="${esc(c.d.qrcode)}" aria-label="Afficher le code en plein écran"></button>
+        <button class="bouton jourj-partir" data-action="retourner">${svg(ICO.actualiser, 'currentColor', 18)}Retourner la carte</button>
+      </div>
+    </div>
   </div>`;
 }
 function vueMois(cartes) {
@@ -705,7 +750,7 @@ function vueCarteCompacte(c, rang) {
   const T = typeDe(c.type);
   const n = joursAvant(new Date(c.debut));
   const retrait = Math.min(rang, 3) * 5;
-  return `<button class="carte compacte" style="background:${T.couleur};z-index:${100 - rang};margin-left:${retrait}px;margin-right:${retrait}px;width:calc(100% - ${retrait * 2}px)" data-action="ouvrir" data-id="${esc(c.id)}">
+  return `<button class="carte compacte" style="background:${T.couleur};view-transition-name:${nomTransition(c.id)};z-index:${100 - rang};margin-left:${retrait}px;margin-right:${retrait}px;width:calc(100% - ${retrait * 2}px)" data-action="ouvrir" data-id="${esc(c.id)}">
     ${motif(c.type, 110, c.titre)}
     <span class="ligne-compacte"><span class="ico">${svg(T.icone, '#fff', 20)}</span>
       <span class="txt"><span class="nom">${esc(c.titre)}</span><span class="quand-c">${esc(quandTexte(c))}</span></span>
@@ -752,7 +797,9 @@ function vueListe() {
         ${typesPresents.map((t) => `<button class="puce${etat.filtre === t ? ' active' : ''}" data-action="filtre" data-type="${t}"><span class="pastille" style="background:${typeDe(t).couleur}"></span>${esc(typeDe(t).nom)}</button>`).join('')}
       </div>`;
     }
-    if (etat.affichage === 'mois') {
+    if (etat.chargementListe && !etat.cartes.length) {
+      corps += `<div class="liste" aria-label="Chargement">${[0, 1, 2].map(() => '<div class="silhouette"><i></i><i></i><i></i></div>').join('')}</div>`;
+    } else if (etat.affichage === 'mois') {
       corps += vueMois(etat.cartes.filter(parType));
     } else {
       aReprendre.slice(0, 2).forEach((c) => {
@@ -894,7 +941,7 @@ function vueDetail() {
     </div>`);
   }
 
-  return `<header class="tete" style="background:${T.couleur}">
+  return `<header class="tete" style="background:${T.couleur};view-transition-name:${nomTransition(c.id)}">
       ${motif(c.type, 170, c.titre)}
       <div class="ligne-boutons">
         <button class="rond clair" data-action="${parent ? 'ouvrir' : 'liste'}" ${parent ? `data-id="${esc(parent.id)}"` : ''} aria-label="Retour">${svg(ICO.retour, '#fff', 22)}</button>
@@ -924,18 +971,21 @@ function activerGlisser() {
     }
   });
 }
-async function partagerCarte() {
-  const c = etat.cartes.find((x) => x.id === etat.courante);
+async function partagerCarte(c = etat.cartes.find((x) => x.id === etat.courante)) {
   if (!c) return;
   const lieu = [c.lieu, c.d.adresse].filter(Boolean).join(', ');
   const lignes = [c.titre, quandTexte(c, true)];
   if (lieu) lignes.push('📍 ' + lieu, 'Itinéraire : https://www.google.com/maps/dir/?api=1&destination=' + encodeURIComponent(c.d.adresse || c.lieu));
-  if (c.d.notes) lignes.push('', c.d.notes);
   const texte = lignes.join('\n');
   try {
-    if (navigator.share) await navigator.share({ title: c.titre, text: texte });
-    else { await navigator.clipboard.writeText(texte); toast('Infos copiées : colle-les où tu veux.'); }
-  } catch { /* partage annulé */ }
+    const blob = await imageDeCarte(c);
+    const fichier = new File([blob], `${c.titre.replace(/[^\p{L}\p{N} _-]/gu, '').trim() || 'carte'}.png`, { type: 'image/png' });
+    if (navigator.canShare && navigator.canShare({ files: [fichier] })) { await navigator.share({ files: [fichier], title: c.titre, text: texte }); return; }
+    if (navigator.share) { await navigator.share({ title: c.titre, text: texte }); return; }
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = fichier.name; a.click();
+    try { await navigator.clipboard.writeText(texte); } catch {}
+    toast('Image téléchargée et infos copiées.');
+  } catch (e) { if (e && e.name !== 'AbortError') toast('Partage impossible : ' + e.message); }
 }
 let verrouEcran = null;
 async function ouvrirQRPleinEcran(texte, titre) {
@@ -1105,6 +1155,8 @@ function vueReglages() {
         </div>
         <p class="aide">« Automatique » suit le réglage de ton téléphone.</p>
         <label class="coche"><input type="checkbox" name="pile" ${r.pile ? 'checked' : ''}><span>Empiler les cartes à venir (style Google Wallet)</span></label>
+        <label class="coche"><input type="checkbox" name="teinte" ${r.teinte ? 'checked' : ''}><span>Teinter le fond selon la prochaine carte</span></label>
+        <label class="coche"><input type="checkbox" name="compact" ${r.compact ? 'checked' : ''}><span>Mode compact (plus de cartes à l’écran)</span></label>
       </div>
       ${blocInstallation(false)}
       <button type="submit" class="bouton noir" style="min-height:54px">Enregistrer les réglages</button>
@@ -1256,9 +1308,10 @@ function lancerFile(fichiers) {
 app.addEventListener('click', async (e) => {
   const el = e.target.closest('[data-action]');
   if (!el) return;
+  if (Date.now() - dernierGeste < 450) { e.preventDefault(); return; }
   const a = el.dataset.action;
   if (a === 'cocher') return; // géré par "change"
-  if (a === 'ouvrir') { etat.courante = el.dataset.id; etat.vue = 'detail'; etat.edition = false; afficher(); window.scrollTo(0, 0); }
+  if (a === 'ouvrir') { naviguer(() => { if (etat.vue === 'liste') etat.scrollListe = window.scrollY; etat.courante = el.dataset.id; etat.vue = 'detail'; etat.edition = false; }, () => window.scrollTo(0, 0)); }
   else if (a === 'qr-plein') { const c = etat.cartes.find((x) => x.id === etat.courante); ouvrirQRPleinEcran(el.dataset.texte, el.dataset.titre || (c ? c.titre : '')); }
   else if (a === 'partir') { ouvrirPartir(etat.cartes.find((x) => x.id === (el.dataset.id || etat.courante))); }
   else if (a === 'affichage') { etat.affichage = el.dataset.mode; if (el.dataset.mode === 'mois' && !etat.jourChoisi) etat.jourChoisi = ymd(new Date()); afficher(); }
@@ -1275,6 +1328,7 @@ app.addEventListener('click', async (e) => {
       b.d.suggestions[liste].splice(i, 1);
       if (!b.d.suggestions[liste].length) delete b.d.suggestions[liste];
     }, 'Suggestion ajoutée');
+    vibrer(10);
   }
   else if (a === 'suggestions-toutes') {
     await modifierCarte(etat.courante, (b) => {
@@ -1287,16 +1341,17 @@ app.addEventListener('click', async (e) => {
   else if (a === 'reprendre-non') { await modifierCarte(etat.courante, (b) => { b.d.suivi = 'non'; }, null); }
 
   else if (a === 'partager') { partagerCarte(); }
+  else if (a === 'retourner') { const f = el.closest('.jourj-flip'); if (f) { f.classList.toggle('retournee'); vibrer(8); const r = f.classList.contains('retournee'); f.querySelector('.arriere').setAttribute('aria-hidden', String(!r)); f.querySelector('.face:not(.arriere)').setAttribute('aria-hidden', String(r)); } }
   else if (a === 'edition') { etat.edition = !etat.edition; afficher(); }
   else if (a === 'installer') { if (invitationInstall) { invitationInstall.prompt(); const r = await invitationInstall.userChoice; if (r.outcome === 'accepted') invitationInstall = null; afficher(); } }
-  else if (a === 'liste') { etat.vue = 'liste'; afficher(); }
+  else if (a === 'liste') { const depuis = etat.vue; naviguer(() => { etat.vue = 'liste'; }, () => { if (depuis === 'detail') window.scrollTo(0, etat.scrollListe || 0); }); }
   else if (a === 'reglages') { etat.vue = 'reglages'; afficher(); }
   else if (a === 'filtre') { etat.filtre = el.dataset.type; afficher(); }
   else if (a === 'voirPasses') { etat.voirPasses = !etat.voirPasses; afficher(); }
   else if (a === 'scanner') { lancerScan(null); }
   else if (a === 'scanner-ici') { lancerScan(etat.courante); }
   else if (a === 'ajouter') { ouvrirFeuille(); }
-  else if (a === 'actualiser') { etat.chargement = 'Mise à jour…'; afficher(); await charger(true); etat.chargement = null; afficher(); }
+  else if (a === 'actualiser') { await actualiserListe(); }
   else if (a === 'connecter') {
     try { await connecterGoogle(); etat.chargement = 'Chargement de tes cartes…'; afficher(); await charger(true); toast('Google Agenda connecté ✓'); }
     catch (err) { toast(err.message, 6000); }
@@ -1336,6 +1391,11 @@ app.addEventListener('input', (e) => {
 });
 app.addEventListener('change', (e) => {
   const el = e.target;
+  if (['pile', 'teinte', 'compact'].includes(el.name) && el.closest('#form-reglages')) {
+    stock.ecrire('reglages', { ...reglages(), [el.name]: el.checked });
+    appliquerTheme();
+    return;
+  }
   if (el.name === 'theme') {
     stock.ecrire('reglages', { ...reglages(), theme: el.value });
     appliquerTheme();
@@ -1344,6 +1404,11 @@ app.addEventListener('change', (e) => {
   }
   if (el.dataset.action === 'cocher') {
     const i = Number(el.dataset.i);
+    vibrer(10);
+    const c = etat.cartes.find((x) => x.id === etat.courante);
+    if (c && el.checked && c.d.checklist.length > 1 && c.d.checklist.every((x, k) => k === i || x.fait)) {
+      setTimeout(() => confettis([typeDe(c.type).couleur, '#FFE08A', '#F4A259', '#7FD1B9']), 120);
+    }
     modifierCarte(etat.courante, (b) => { b.d.checklist[i].fait = el.checked; }, null);
   }
 });
@@ -1358,6 +1423,8 @@ app.addEventListener('submit', async (e) => {
     r.theme = (f.querySelector('input[name=theme]:checked') || {}).value || 'auto';
     r.couleurs = f.elements.couleurs.checked;
     r.pile = f.elements.pile.checked;
+    r.teinte = f.elements.teinte.checked;
+    r.compact = f.elements.compact.checked;
     const avantDrive = r.garderScreen;
     r.garderScreen = f.elements.garderScreen.checked;
     if (r.garderScreen && !avantDrive) etat.besoinConnexion = true;
@@ -1397,6 +1464,7 @@ app.addEventListener('submit', async (e) => {
       if (b.origineSuivi) await modifierCarte(b.origineSuivi, (o) => { o.d.suivi = c.id; }, 'Rendez-vous suivant créé');
       etat.courante = c.id; etat.vue = 'detail'; etat.brouillon = null; etat.scan = null;
       toast('Enregistré dans ton agenda ✓');
+      vibrer([12, 60, 12]);
       if (etat.file.length) {
         // Les screens suivants se rattachent par défaut à la carte principale qu'on vient de créer
         if (!etat.cibleScan) etat.cibleScan = c.parent || c.id;
@@ -1424,6 +1492,200 @@ function donneesDemo() {
     ev({ id: 'd9', type: 'sante', titre: 'Dentiste (contrôle)', dateDebut: j(-12), heureDebut: '10:00', lieu: 'Cabinet dentaire', d: { recurrence: 6, telephone: '[Téléphone du cabinet]' } }),
     ev({ id: 'd5', type: 'repas', titre: 'Resto entre amis', dateDebut: j(-6), heureDebut: '19:30', lieu: '[Restaurant]' })
   ].sort((a, z) => a.debut.localeCompare(z.debut));
+}
+
+// ---------- Effets : transitions, gestes, vibrations, confettis… ----------
+const nomTransition = (id) => 'c-' + String(id).replace(/[^a-zA-Z0-9_-]/g, '');
+const mouvementReduit = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+function naviguer(changer, apres) {
+  const faire = () => { changer(); afficher(); if (apres) apres(); };
+  if (document.startViewTransition && !mouvementReduit()) document.startViewTransition(faire);
+  else faire();
+}
+function vibrer(motifVibration) { try { if (navigator.vibrate) navigator.vibrate(motifVibration); } catch {} }
+
+// Chargement : roue classique, ou carte qui se remplit pendant la lecture d'un screen
+function champPartiel(brut, cle) {
+  const m = brut.match(new RegExp('"' + cle + '"\\s*:\\s*"((?:[^"\\\\]|\\\\.)*)'));
+  if (!m) return null;
+  try { return JSON.parse('"' + m[1].replace(/\\$/, '') + '"'); } catch { return m[1]; }
+}
+function majChargement() {
+  const ch = $('#chargement');
+  if (etat.lecture) {
+    const l = etat.lecture, T = TYPES[l.type] ? typeDe(l.type) : null;
+    const ligne = (v, largeur, cls = '') => v ? `<span class="${cls}">${esc(v)}</span>` : `<i class="trait" style="width:${largeur}"></i>`;
+    const date = l.date_debut ? (() => { try { return fmtJourLong.format(dateLocale(l.date_debut)); } catch { return l.date_debut; } })() : '';
+    ch.innerHTML = `<div class="chargement-boite">
+      ${l.rang ? `<span class="surtitre">${esc(l.rang)}</span>` : ''}
+      <div class="carte-live" style="background:${T ? T.couleur : '#8E877D'}">
+        ${l.titre ? motif(l.type || 'autre', 150, l.titre) : ''}
+        <span class="haut"><span class="ico">${svg(T ? T.icone : ICO.etincelle, '#fff', 22)}</span>
+          <span style="display:flex;flex-direction:column;gap:6px;min-width:0;flex:1">${ligne(T ? T.nom : '', '40%', 'type')}${ligne(l.titre, '75%', 'nom')}</span></span>
+        ${ligne(date + (l.heure_debut ? ' · ' + l.heure_debut : ''), '60%', 'quand')}
+        ${ligne(l.lieu, '50%', 'ou')}
+      </div>
+      <span>Gemini lit ton screen…</span></div>`;
+    ch.hidden = false;
+  } else if (etat.chargement) {
+    ch.innerHTML = `<div class="chargement-boite"><div class="rouage"></div><span>${esc(etat.chargement)}</span></div>`;
+    ch.hidden = false;
+  } else { ch.hidden = true; ch.innerHTML = ''; }
+}
+
+// Fond légèrement teinté par la couleur de la prochaine carte
+function appliquerTeinte() {
+  const racine = document.documentElement;
+  const prochaine = etat.vue === 'liste' && reglages().teinte
+    ? etat.cartes.filter((c) => !c.parent && joursAvant(new Date(c.fin)) >= 0 && c.type !== 'echeance').sort((a, z) => a.debut.localeCompare(z.debut))[0]
+    : null;
+  if (prochaine) racine.style.setProperty('--fond', `color-mix(in srgb, ${typeDe(prochaine.type).couleur} 9%, var(--fond-base))`);
+  else racine.style.removeProperty('--fond');
+}
+
+// Mise à jour de la liste (bouton ou geste « tirer pour actualiser »)
+async function actualiserListe() {
+  etat.chargementListe = true; afficher();
+  const ind = $('#tirer'); if (ind) ind.classList.add('tourne');
+  await charger(true);
+  etat.chargementListe = false;
+  if (ind) ind.classList.remove('tourne');
+  afficher();
+}
+let tirage = null;
+function majTirage(d) {
+  const ind = $('#tirer'); if (!ind) return;
+  ind.style.transform = `translate(-50%, ${Math.min(d, 110) - 60}px) rotate(${d * 3}deg)`;
+  ind.style.opacity = d > 10 ? Math.min(1, d / 90) : 0;
+  ind.classList.toggle('pret', d > 90);
+}
+window.addEventListener('touchstart', (e) => {
+  if (etat.vue !== 'liste' || window.scrollY > 0 || etat.chargement || etat.lecture || $('#feuille').open) return;
+  tirage = { y: e.touches[0].clientY, x: e.touches[0].clientX, d: 0 };
+}, { passive: true });
+window.addEventListener('touchmove', (e) => {
+  if (!tirage) return;
+  const d = e.touches[0].clientY - tirage.y, dx = Math.abs(e.touches[0].clientX - tirage.x);
+  if (d < 0 || dx > d) { tirage = null; majTirage(0); return; }
+  tirage.d = d * 0.6; majTirage(tirage.d);
+}, { passive: true });
+window.addEventListener('touchend', async () => {
+  if (!tirage) return;
+  const d = tirage.d; tirage = null;
+  if (d > 90) { vibrer(10); majTirage(80); await actualiserListe(); }
+  majTirage(0);
+});
+
+// Glisser une carte : à droite = itinéraire, à gauche = partager
+let geste = null, dernierGeste = 0;
+const SEUIL_GESTE = 90;
+app.addEventListener('pointerdown', (e) => {
+  if (etat.vue !== 'liste' || (e.pointerType === 'mouse' && e.button !== 0)) return;
+  const carte = e.target.closest('.carte[data-id]');
+  if (!carte) return;
+  geste = { carte, id: carte.dataset.id, x: e.clientX, y: e.clientY, dx: 0, actif: false, signal: false };
+});
+app.addEventListener('pointermove', (e) => {
+  if (!geste) return;
+  const dx = e.clientX - geste.x, dy = e.clientY - geste.y;
+  if (!geste.actif) {
+    if (Math.abs(dy) > 10 && Math.abs(dy) > Math.abs(dx)) { geste = null; return; }
+    if (Math.abs(dx) < 14) return;
+    geste.actif = true; geste.carte.classList.add('glisse');
+    try { geste.carte.setPointerCapture(e.pointerId); } catch {}
+  }
+  geste.dx = dx;
+  const passe = Math.abs(dx) > SEUIL_GESTE;
+  if (passe && !geste.signal) vibrer(8);
+  geste.signal = passe;
+  geste.carte.style.transform = `translateX(${dx * 0.7}px) rotate(${dx / 70}deg)`;
+  geste.carte.dataset.geste = dx > 0 ? 'droite' : 'gauche';
+  geste.carte.classList.toggle('geste-pret', passe);
+});
+function finGeste() {
+  if (!geste) return;
+  const g = geste; geste = null;
+  if (!g.actif) return;
+  dernierGeste = Date.now();
+  g.carte.classList.remove('glisse', 'geste-pret');
+  g.carte.style.transform = '';
+  delete g.carte.dataset.geste;
+  const c = etat.cartes.find((x) => x.id === g.id);
+  if (!c || Math.abs(g.dx) <= SEUIL_GESTE) return;
+  if (g.dx > 0) { if (c.lieu || c.d.adresse) ouvrirPartir(c); else toast('Pas d’adresse sur cette carte.'); }
+  else partagerCarte(c);
+}
+app.addEventListener('pointerup', finGeste);
+app.addEventListener('pointercancel', () => { if (geste) { geste.dx = 0; finGeste(); } });
+
+// Confettis aux couleurs de la carte
+function confettis(couleurs) {
+  if (mouvementReduit()) return;
+  const cv = document.createElement('canvas');
+  cv.className = 'confettis';
+  const W = cv.width = innerWidth * devicePixelRatio, H = cv.height = innerHeight * devicePixelRatio;
+  document.body.appendChild(cv);
+  const ctx = cv.getContext('2d');
+  const k = devicePixelRatio;
+  const ps = Array.from({ length: 110 }, () => ({
+    x: W / 2 + (Math.random() - 0.5) * 60 * k, y: H * 0.45,
+    vx: (Math.random() - 0.5) * 16 * k, vy: (-Math.random() * 16 - 6) * k,
+    t: (5 + Math.random() * 6) * k, r: Math.random() * Math.PI, vr: (Math.random() - 0.5) * 0.3,
+    c: couleurs[Math.floor(Math.random() * couleurs.length)]
+  }));
+  const debut = performance.now();
+  (function image(t) {
+    const age = t - debut;
+    ctx.clearRect(0, 0, W, H);
+    ps.forEach((p) => {
+      p.vy += 0.45 * k; p.vx *= 0.99; p.x += p.vx; p.y += p.vy; p.r += p.vr;
+      ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(p.r);
+      ctx.globalAlpha = Math.max(0, 1 - age / 1600); ctx.fillStyle = p.c;
+      ctx.fillRect(-p.t / 2, -p.t / 4, p.t, p.t / 2); ctx.restore();
+    });
+    if (age < 1600) requestAnimationFrame(image); else cv.remove();
+  })(debut);
+}
+
+// Image de la carte pour le partage (sans le code, qui reste privé)
+async function imageDeCarte(c) {
+  const T = typeDe(c.type), W = 1080, H = 1080;
+  const cv = document.createElement('canvas'); cv.width = W; cv.height = H;
+  const ctx = cv.getContext('2d');
+  try { await document.fonts.load('800 60px "Plus Jakarta Sans"'); } catch {}
+  const police = (poids, taille) => `${poids} ${taille}px "Plus Jakarta Sans", system-ui, sans-serif`;
+  const arrondi = (x, y, w, h, r) => { ctx.beginPath(); ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r); ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath(); };
+  ctx.fillStyle = '#F4F1EC'; ctx.fillRect(0, 0, W, H);
+  const X = 70, Y = 200, CW = W - 140, CH = 640;
+  ctx.save(); ctx.shadowColor = 'rgba(0,0,0,.18)'; ctx.shadowBlur = 50; ctx.shadowOffsetY = 20;
+  arrondi(X, Y, CW, CH, 60); ctx.fillStyle = T.couleur; ctx.fill(); ctx.restore();
+  ctx.save(); arrondi(X, Y, CW, CH, 60); ctx.clip();
+  try {
+    const img = new Image();
+    img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(motif(c.type, 420, c.titre).replace('class="motif" ', ''));
+    await img.decode();
+    ctx.drawImage(img, X + CW - 470, Y - 60, 546, 420);
+  } catch {}
+  ctx.restore();
+  ctx.fillStyle = '#fff'; ctx.textBaseline = 'top';
+  ctx.globalAlpha = 0.9; ctx.font = police(700, 34); ctx.fillText(T.nom.toUpperCase(), X + 60, Y + 70); ctx.globalAlpha = 1;
+  ctx.font = police(800, 84);
+  const mots = c.titre.split(/\s+/); let lignes = [], cour = '';
+  mots.forEach((m) => { const essai = cour ? cour + ' ' + m : m; if (ctx.measureText(essai).width > CW - 120 && cour) { lignes.push(cour); cour = m; } else cour = essai; });
+  lignes.push(cour); lignes = lignes.slice(0, 2);
+  lignes.forEach((l, i) => ctx.fillText(l, X + 60, Y + 125 + i * 96));
+  let y = Y + 125 + lignes.length * 96 + 30;
+  ctx.font = police(800, 46); ctx.fillText((c.type === 'echeance' ? 'Expire le ' : '') + quandTexte(c, true), X + 60, y, CW - 120); y += 70;
+  if (c.lieu || c.d.adresse) { ctx.globalAlpha = 0.92; ctx.font = police(600, 36); ctx.fillText(c.lieu || c.d.adresse, X + 60, y, CW - 120); ctx.globalAlpha = 1; }
+  const n = joursAvant(new Date(c.debut));
+  if (n >= 0) {
+    const t = texteDans(n); ctx.font = police(800, 34);
+    const w = ctx.measureText(t).width + 56;
+    arrondi(X + 60, Y + CH - 110, w, 64, 22); ctx.fillStyle = '#FFE08A'; ctx.fill();
+    ctx.fillStyle = '#3D2E00'; ctx.fillText(t, X + 88, Y + CH - 94);
+  }
+  ctx.fillStyle = '#5E5A54'; ctx.font = police(600, 30); ctx.fillText('Agenda Cartes', X, H - 110);
+  return new Promise((ok) => cv.toBlob(ok, 'image/png'));
 }
 
 // ---------- Installation sur l'écran d'accueil ----------
@@ -1462,7 +1724,9 @@ async function demarrer() {
       if (fichiers.length) lancerFile(fichiers);
     } catch { toast('Impossible de lire l’image partagée.'); }
   }
+  etat.chargementListe = true; afficher();
   await charger(false);
+  etat.chargementListe = false;
   afficher();
 }
 window.addEventListener('load', demarrer);
