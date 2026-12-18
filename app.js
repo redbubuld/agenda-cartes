@@ -175,7 +175,7 @@ const etat = {
   besoinConnexion: false
 };
 const MODELE_DEFAUT = 'gemini-3.5-flash-lite';
-const reglages = () => ({ clientId: '', geminiKey: '', modele: MODELE_DEFAUT, agenda: 'primary', theme: 'auto', pile: true, teinte: true, compact: false, couleurs: true, garderScreen: false, ...stock.lire('reglages', {}) });
+const reglages = () => ({ clientId: '', geminiKey: '', modele: MODELE_DEFAUT, agenda: 'primary', theme: 'auto', heureAlerte: '09:00', pile: true, teinte: true, compact: false, couleurs: true, garderScreen: false, ...stock.lire('reglages', {}) });
 function appliquerTheme() {
   const t = reglages().theme;
   if (t === 'auto') delete document.documentElement.dataset.theme; else document.documentElement.dataset.theme = t;
@@ -190,7 +190,8 @@ const DEMO = new URLSearchParams(location.search).has('demo');
 // ---------- Google Agenda ----------
 const SCOPE_AGENDA = 'https://www.googleapis.com/auth/calendar.events';
 const SCOPE_DRIVE = 'https://www.googleapis.com/auth/drive.file';
-const scopesVoulus = () => (reglages().garderScreen ? [SCOPE_AGENDA, SCOPE_DRIVE] : [SCOPE_AGENDA]);
+const SCOPE_TACHES = 'https://www.googleapis.com/auth/tasks';
+const scopesVoulus = () => (reglages().garderScreen ? [SCOPE_AGENDA, SCOPE_TACHES, SCOPE_DRIVE] : [SCOPE_AGENDA, SCOPE_TACHES]);
 // Couleurs Google Agenda (identifiants de couleur officiels) les plus proches de la palette
 const COULEURS_GOOGLE = { sante: '7', sortie: '3', voyage: '6', travail: '9', sport: '10', repas: '4', admin: '8', perso: '5', echeance: '11' };
 let jetonGoogle = stock.lire('jeton', null);
@@ -245,6 +246,40 @@ async function appelDrive(url, options = {}) {
   if (r.status === 403) throw new Error('Google Drive refuse l’accès : vérifie que l’API Google Drive est activée dans Google Cloud.');
   if (!r.ok) throw new Error('Google Drive a répondu ' + r.status + '.');
   return r.json();
+}
+// ---------- Google Tasks : la tâche « prendre rendez-vous » ----------
+async function appelTaches(methode, chemin, corps) {
+  if (!jetonValide()) await connecterGoogle();
+  const r = await fetch('https://tasks.googleapis.com/tasks/v1' + chemin, {
+    method: methode, headers: { Authorization: 'Bearer ' + jetonGoogle.valeur, 'Content-Type': 'application/json' },
+    body: corps ? JSON.stringify(corps) : undefined
+  });
+  if (r.status === 401) { jetonGoogle = null; stock.ecrire('jeton', null); etat.besoinConnexion = true; throw new Error('Ta session Google a expiré : reconnecte-toi.'); }
+  if (r.status === 403) throw new Error('Google Tasks refuse l’accès : vérifie que l’API Google Tasks est activée dans Google Cloud, puis reconnecte-toi.');
+  if (!r.ok && r.status !== 404) throw new Error('Google Tasks a répondu ' + r.status + '.');
+  return r.status === 204 || r.status === 404 ? null : r.json();
+}
+async function creerTache(titre, date, notes) {
+  if (DEMO) return { id: 'tache-demo-' + Date.now(), titre, date };
+  const t = await appelTaches('POST', '/lists/@default/tasks', { title: titre, notes, due: `${date}T00:00:00.000Z` });
+  return { id: t.id, titre, date };
+}
+async function supprimerTache(id) { if (!DEMO && id) await appelTaches('DELETE', `/lists/@default/tasks/${encodeURIComponent(id)}`); }
+async function ajouterTachePriseRdv(echeance, r) {
+  const notes = `Échéance : ${echeance.titre} le ${fmtJourLong.format(new Date(echeance.debut))}.${echeance.d.notes ? '\n' + echeance.d.notes : ''}\nAjoutée par Agenda Cartes.`;
+  const t = await creerTache(r.titre, r.date, notes);
+  // Alerte à heure fixe : un court événement Google Agenda qui sonne à l'heure choisie
+  let alerteId = '';
+  if (r.heure) {
+    try { const ev = await sauver(brouillonAlerte(echeance, r)); alerteId = ev.id; }
+    catch (e) { toast('L’alerte à heure fixe n’a pas pu être créée : ' + e.message, 6000); }
+  }
+  await modifierCarte(echeance.id, (b) => { b.d.tache = { ...t, heure: r.heure || '', alerteId }; }, 'Tâche « prendre rendez-vous » ajoutée');
+}
+async function retirerTacheEtAlerte(t) {
+  if (!t) return;
+  await supprimerTache(t.id);
+  if (t.alerteId && etat.cartes.some((x) => x.id === t.alerteId)) { try { await supprimer(t.alerteId); } catch { /* déjà supprimée */ } }
 }
 async function dossierDrive() {
   const deja = stock.lire('dossierDrive', null);
@@ -329,9 +364,19 @@ function versCarte(ev) {
       devise: donnees.devise || 'EUR',
       recurrence: Number(donnees.recurrence) || 0,
       suivi: donnees.suivi || '',
-      suggestions: nettoyerSuggestions(donnees.suggestions)
+      suggestions: nettoyerSuggestions(donnees.suggestions),
+      role: donnees.role || '',
+      tache: donnees.tache && donnees.tache.id ? { id: String(donnees.tache.id), titre: String(donnees.tache.titre || ''), date: String(donnees.tache.date || ''), heure: String(donnees.tache.heure || ''), alerteId: String(donnees.tache.alerteId || '') } : null
     }
   };
+}
+// Rappel « prendre rendez-vous » proposé avec une échéance (date modifiable)
+function rappelRdvParDefaut(b, delai = 60) {
+  let date = b.dateDebut ? ajouterJours(b.dateDebut, -delai) : '';
+  const demain = ajouterJours(ymd(new Date()), 1);
+  if (date && date < demain) date = demain;
+  const quoi = (b.titre || 'document').replace(/\s*(expire|à refaire|à renouveler)\s*$/i, '').trim();
+  return { actif: true, date, delai, heure: reglages().heureAlerte || '09:00', titre: `Prendre rendez-vous : ${quoi || 'renouvellement'}` };
 }
 function nettoyerSuggestions(s) {
   const r = {};
@@ -363,6 +408,7 @@ function construireDescription(b) {
   if (d.telephone) l.push('📞 ' + d.telephone);
   if (d.reference) l.push('🔖 Réf. ' + d.reference);
   Object.entries(d.champs || {}).forEach(([k, v]) => l.push(`• ${k} : ${v}`));
+  if (d.tache) l.push(`📋 Tâche : ${d.tache.titre} (${d.tache.date}${d.tache.heure ? ', alerte à ' + d.tache.heure : ''})`);
   if (d.notes) l.push('', d.notes);
   if (d.idees.length) { l.push('', 'À faire :'); d.idees.forEach((x) => l.push('• ' + x)); }
   if (d.astuces.length) { l.push('', 'Astuces :'); d.astuces.forEach((x) => l.push('💡 ' + x)); }
@@ -370,6 +416,7 @@ function construireDescription(b) {
   const donnees = { type: b.type, ...d, historique: d.historique.slice(-20) };
   if (d.prix === null || d.prix === undefined || d.prix === '') { delete donnees.prix; delete donnees.devise; }
   if (!d.recurrence) delete donnees.recurrence;
+  if (!d.tache) delete donnees.tache;
   const yaml = jsyaml.dump(sansVide(donnees), { lineWidth: -1 });
   return `${typeDe(b.type).nom}\n${l.join('\n')}\n\n${SEPARATEUR}\n${yaml}`;
 }
@@ -499,8 +546,15 @@ async function lireCode(bitmap, canvas, ctx) {
   } catch { /* aucun code lisible */ }
   return null;
 }
-async function analyserAvecGemini(base64, mime = 'image/jpeg', progres = null) {
+async function analyserAvecGemini(base64, mime = 'image/jpeg', progres = null, nomFichier = '') {
   const { geminiKey, modele } = reglages();
+  if (DEMO && !geminiKey && /passeport/i.test(nomFichier)) {
+    if (progres) { progres('{"titre": "Passeport expire", "type": "echeance", "date_debut": "' + ajouterJours(ymd(new Date()), 150) + '"'); await new Promise((ok) => setTimeout(ok, 400)); }
+    return { titre: 'Passeport expire', type: 'echeance', date_debut: ajouterJours(ymd(new Date()), 150), heure_debut: null, date_fin: null, heure_fin: null,
+      lieu: null, adresse: null, reference: null, telephone: null, qrcode: null, notes: null, champs: { Titulaire: 'Pierre' }, incertains: [],
+      recurrence_mois: null, delai_rdv_jours: 75, demarche: 'Renouvellement à la commune, sur rendez-vous',
+      suggestions: { checklist: ['Photo d’identité aux normes', 'Ancien passeport', 'Carte d’identité'], astuces: ['Les délais sont plus longs avant l’été'], idees: [] } };
+  }
   if (DEMO && !geminiKey) {
     if (progres) {
       const faux = '{"titre": "Billet de musée", "type": "sortie", "date_debut": "' + ajouterJours(ymd(new Date()), 30) + '", "heure_debut": "10:00", "lieu": "Musée [Nom]"';
@@ -528,6 +582,7 @@ Aujourd'hui nous sommes le ${ymd(new Date())}. Réponds UNIQUEMENT avec un objet
 - suggestions : objet avec jusqu'à 3 "astuces" utiles, jusqu'à 5 éléments de "checklist" à préparer, et jusqu'à 3 "idees" d'activités à faire sur place ou autour (listes de phrases courtes en français, adaptées à CET événement ; listes vides si rien de pertinent)
 - incertains : liste des clés que tu as dû deviner ou qui sont mal lisibles
 ÉCHÉANCES : si l'image est un document avec une date d'expiration ou de fin (passeport, carte d'identité, permis, carte de séjour, assurance, contrôle technique, abonnement, garantie, contrat), mets type "echeance", date_debut = la date d'expiration, heure_debut = null, et un titre comme "Passeport expire" ou "Contrôle technique à refaire". Pour un ticket de caisse, la date de fin de garantie si elle est indiquée.
+Pour une échéance, ajoute aussi : delai_rdv_jours = combien de jours AVANT l'expiration il est prudent de prendre rendez-vous pour le renouvellement (ex. passeport 75, carte d'identité 45, permis 45, contrôle technique 30, assurance ou abonnement 30), et demarche = où et comment renouveler, en une phrase courte (ex. "Renouvellement à la commune, sur rendez-vous"). Sinon mets ces deux clés à null.
 CONFIDENTIALITÉ : ne recopie JAMAIS le numéro d'un document d'identité, d'un permis, d'une carte bancaire ou d'un compte (mets null à la place).
 Si l'année manque, prends la prochaine date à venir. N'invente rien : mets null si l'info n'apparaît pas.`;
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modele || MODELE_DEFAUT)}:streamGenerateContent?alt=sse`;
@@ -581,7 +636,7 @@ async function traiterImage(fichier) {
     const [code, ia] = await Promise.all([img.pdf ? null : lireCode(img.bitmap, img.canvas, img.ctx), analyserAvecGemini(img.base64, img.mime, (brut) => {
       ['titre', 'type', 'date_debut', 'heure_debut', 'lieu'].forEach((k) => { const v = champPartiel(brut, k); if (v !== null) etat.lecture[k] = v; });
       majChargement();
-    })]);
+    }, fichier.name || '')]);
     vibrer(10);
     const type = TYPES[ia.type] ? ia.type : 'autre';
     const nbInfos = ['titre', 'date_debut', 'heure_debut', 'lieu', 'adresse', 'reference', 'telephone', 'notes'].filter((k) => ia[k]).length + Object.keys(ia.champs || {}).length + (code ? 1 : 0);
@@ -604,6 +659,12 @@ async function traiterImage(fichier) {
       nouvellePiece: fichier, pieces: []
     };
     if (!b.dateDebut) b.incertains.push('date_debut');
+    if (type === 'echeance') {
+      // Les codes-barres d'un document officiel peuvent contenir des données personnelles : on ne les garde pas
+      b.d.qrcode = ''; b.d.qrformat = '';
+      if (ia.demarche) b.d.notes = [ia.demarche, b.d.notes].filter(Boolean).join('\n');
+      b.rappelRdv = rappelRdvParDefaut(b, Number(ia.delai_rdv_jours) || 60);
+    }
     etat.scan = { brouillon: b, apercu: img.apercu, pdf: !!img.pdf, code, nbInfos, rang: etat.fileTotal > 1 ? `${n} / ${etat.fileTotal}` : '' };
     // Cartes auxquelles ce scan pourrait se rattacher
     const candidats = cartesCandidates(b);
@@ -703,7 +764,10 @@ function vueCarteJourJ(c) {
       <div class="face jourj" style="background:${T.couleur}">${motif(c.type, 170, c.titre)}
         <button class="jourj-haut" data-action="retourner" aria-label="Retourner la carte pour afficher le code">${tete}
           <span class="indice">${svg(ICO.actualiser, '#fff', 16)}Touche pour afficher le code</span></button>
-        <span class="grande-heure" aria-hidden="true">${c.journee ? 'Aujourd’hui' : hm(deb)}</span>
+        <div class="jourj-milieu">
+          <button class="zone-qr qr-auto mini" data-action="qr-plein" data-titre="${esc(c.titre)}" data-texte="${esc(c.d.qrcode)}" aria-label="Afficher le code en plein écran"></button>
+          <span class="grande-heure" aria-hidden="true">${c.journee ? 'Aujourd’hui' : hm(deb)}</span>
+        </div>
         <div class="jourj-boutons">${partir}${details}</div>
       </div>
       <div class="face arriere jourj" style="background:${T.couleur}" aria-hidden="true">
@@ -802,6 +866,11 @@ function vueListe() {
     } else if (etat.affichage === 'mois') {
       corps += vueMois(etat.cartes.filter(parType));
     } else {
+      etat.cartes.filter((c) => c.type === 'echeance' && c.d.tache && !etat.cartes.some((e) => e.parent === c.id && e.d.role === 'rdv') && joursAvant(dateLocale(c.d.tache.date)) <= 0)
+        .forEach((c) => {
+          const n = -joursAvant(dateLocale(c.d.tache.date));
+          corps += `<button class="bandeau" style="text-align:left;border:none;width:100%" data-action="ouvrir" data-id="${esc(c.id)}">${svg(ICO.liste, typeDe(c.type).couleur)}<span><b>${esc(c.titre)}</b> : pense à prendre rendez-vous${n > 0 ? ` (prévu il y a ${n} jour${n > 1 ? 's' : ''})` : ' aujourd’hui'}.</span>${svg('M9 6l6 6-6 6', 'currentColor', 18)}</button>`;
+        });
       aReprendre.slice(0, 2).forEach((c) => {
         corps += `<button class="bandeau" style="text-align:left;border:none;width:100%" data-action="ouvrir" data-id="${esc(c.id)}">${svg(ICO.actualiser, typeDe(c.type).couleur)}<span><b>${esc(c.titre)}</b> : il y a ${-joursAvant(new Date(c.fin))} jours. Reprendre rendez-vous ?</span>${svg('M9 6l6 6-6 6', 'currentColor', 18)}</button>`;
       });
@@ -861,6 +930,7 @@ function vueDetail() {
   if (c.type === 'echeance') infos.unshift(['Expire le', fmtJourLong.format(new Date(c.debut))]);
   Object.entries(d.champs).forEach(([k, v]) => infos.push([k, v]));
   const blocs = [];
+  let blocRenouvellement = '';
 
   if (infos.length || lieuTexte || d.telephone || d.notes) {
     blocs.push(`<div class="bloc">
@@ -876,9 +946,29 @@ function vueDetail() {
       <span class="code">${esc(d.qrcode.length > 80 ? d.qrcode.slice(0, 80) + '…' : d.qrcode)}</span>
       ${d.qrformat && d.qrformat !== 'qr_code' ? `<span class="aide" style="text-align:center">Le code d’origine était un ${esc(d.qrformat)}. Garde aussi le screen au cas où.</span>` : ''}</div></div>`);
   }
-  if (enfants.length) {
-    blocs.push(`<div class="bloc"><div class="bloc-titre">${svg(ICO.ticket, T.couleur, 18)}Réservations<span class="compte">${enfants.length}</span></div>
-      ${enfants.map((e) => { const Te = typeDe(e.type); return `<button class="sous-carte" style="background:${Te.couleur}14" data-action="ouvrir" data-id="${esc(e.id)}">
+  if (c.type === 'echeance' && !c.parent) {
+    const prise = enfants.find((e) => e.d.role === 'prise-rdv');
+    const rdv = enfants.find((e) => e.d.role === 'rdv');
+    const etape = (num, fait, titre, contenu) => `<div class="etape${fait ? ' faite' : ''}"><span class="num" style="${fait ? `background:${T.couleur};color:#fff` : ''}">${fait ? svg(ICO.coche, '#fff', 14, 3) : num}</span><div class="etape-txt"><b>${titre}</b>${contenu}</div></div>`;
+    const sousCarte = (e) => `<button class="sous-carte" style="background:${T.couleur}14" data-action="ouvrir" data-id="${esc(e.id)}"><span class="txt"><b>${esc(e.titre)}</b><small>${esc(quandTexte(e))}</small></span>${svg('M9 6l6 6-6 6', 'currentColor', 18)}</button>`;
+    blocRenouvellement = (`<div class="bloc"><div class="bloc-titre">${svg(ICO.liste, T.couleur, 18)}Renouvellement</div>
+      ${etape(1, !!rdv, 'Prendre rendez-vous', rdv ? '<small>Fait : le rendez-vous est pris.</small>'
+        : c.d.tache ? (() => {
+            const n = joursAvant(dateLocale(c.d.tache.date));
+            const etatTache = n > 0 ? `Prévue ${texteDans(n).toLowerCase()}` : n === 0 ? 'C’est aujourd’hui !' : `En retard de ${-n} jour${n < -1 ? 's' : ''}`;
+            return `<div class="tache${n <= 0 ? ' urgente' : ''}">${svg(ICO.liste, 'currentColor', 18)}<span class="txt"><b>${esc(c.d.tache.titre)}</b><small>${esc(fmtJourLong.format(dateLocale(c.d.tache.date)))}${c.d.tache.heure ? ` · alerte à ${esc(c.d.tache.heure)}` : ''} · ${etatTache}</small></span></div>
+              <div class="boutons"><button class="bouton" data-action="changer-tache">Changer le jour ou l’heure</button><a class="bouton" href="https://tasks.google.com/" target="_blank" rel="noopener">Google Tasks</a></div>`;
+          })()
+        : prise ? sousCarte(prise)
+        : `<button class="bouton" data-action="creer-prise-rdv">${svg(ICO.plus, 'currentColor', 18)}Créer la tâche</button>`)}
+      ${etape(2, !!rdv, 'Rendez-vous', rdv ? sousCarte(rdv) : `<div class="boutons"><button class="bouton noir" data-action="scanner-rdv">${svg(ICO.scan, '#FFE08A', 18)}Scanner la confirmation</button><button class="bouton" data-action="ajouter-rdv">À la main</button></div>`)}
+      ${etape(3, joursAvant(new Date(c.debut)) < 0, 'Expiration', `<small>${esc(fmtJourLong.format(new Date(c.debut)))}</small>`)}
+    </div>`);
+  }
+  const autresEnfants = c.type === 'echeance' ? enfants.filter((e) => !e.d.role) : enfants;
+  if (autresEnfants.length) {
+    blocs.push(`<div class="bloc"><div class="bloc-titre">${svg(ICO.ticket, T.couleur, 18)}Réservations<span class="compte">${autresEnfants.length}</span></div>
+      ${autresEnfants.map((e) => { const Te = typeDe(e.type); return `<button class="sous-carte" style="background:${Te.couleur}14" data-action="ouvrir" data-id="${esc(e.id)}">
         <span class="ico" style="background:${Te.couleur}">${svg(Te.icone, '#fff')}</span>
         <span class="txt"><b>${esc(e.titre)}</b><small>${esc(quandTexte(e))}</small></span>${e.d.qrcode ? svg(ICO.scan, 'currentColor') : ''}</button>`; }).join('')}</div>`);
   }
@@ -932,6 +1022,7 @@ function vueDetail() {
   if (d.historique.length) {
     blocs.push(`<p class="histo"><b>Historique</b><br>${d.historique.slice(-8).reverse().map((h) => `${esc(fmtCourt.format(dateLocale(String(h.date))))} · ${esc(h.action)}`).join('<br>')}</p>`);
   }
+  if (blocRenouvellement) blocs.unshift(blocRenouvellement);
   if (etat.edition) {
     blocs.unshift(`<div class="bloc" style="border:2px dashed ${T.couleur}">
       <div class="bloc-titre">${svg(ICO.modifier, T.couleur, 18)}Mode édition</div>
@@ -1103,6 +1194,16 @@ function vueVerifier() {
         </div>
       </div>
 
+      ${b.type === 'echeance' && !b.id && !b.parent && b.rappelRdv ? `<div class="bloc" style="border:2px solid ${T.couleur}">
+        <div class="bloc-titre">${svg(ICO.liste, T.couleur, 18)}Tâche pour prendre rendez-vous</div>
+        <label class="coche"><input type="checkbox" name="rdvActif" ${b.rappelRdv.actif ? 'checked' : ''}><span>Ajouter une tâche « prendre rendez-vous » pour le renouvellement</span></label>
+        <div class="champ"><label for="f-rdv-titre">Titre de la tâche</label><input id="f-rdv-titre" name="rdvTitre" value="${esc(b.rappelRdv.titre)}"></div>
+        <div class="deux">
+          <div class="champ"><label for="f-rdv-date">Jour de la tâche</label><input id="f-rdv-date" name="rdvDate" type="date" value="${esc(b.rappelRdv.date)}"></div>
+          <div class="champ"><label for="f-rdv-heure">Alerte à</label><input id="f-rdv-heure" name="rdvHeure" type="time" value="${esc(b.rappelRdv.heure || '')}"></div>
+        </div>
+        <p class="aide">Proposé ${b.rappelRdv.delai} jours avant l’expiration${b.dateDebut ? ` (le ${esc(fmtJourLong.format(dateLocale(b.dateDebut)))})` : ''}. Une <b>tâche</b> est ajoutée à Google Tasks pour ce jour-là (elle reste à faire tant que tu ne l’as pas cochée), avec une <b>alerte à l’heure choisie</b>. Laisse l’heure vide si tu ne veux pas d’alerte. Quand tu auras le rendez-vous, scanne la confirmation depuis la carte de l’échéance.</p>
+      </div>` : ''}
       <button type="submit" class="bouton noir" style="min-height:54px;background:${T.couleur};border-color:${T.couleur}">${svg(ICO.coche, '#FFE08A', 20, 2.4)}Enregistrer dans l’agenda</button>
       ${b.id ? '' : '<button type="button" class="bouton" data-action="scanner">Rescanner</button>'}
     </form>
@@ -1120,6 +1221,12 @@ function lireFormulaire() {
   if (v('qrcode') !== b.d.qrcode) { b.d.qrcode = v('qrcode'); b.d.qrformat = ''; }
   b.d.notes = f.elements.notes.value.trim();
   b.d.recurrence = Number(v('recurrence')) || 0;
+  if (b.rappelRdv && f.elements.rdvDate) {
+    b.rappelRdv.actif = f.elements.rdvActif.checked;
+    b.rappelRdv.titre = v('rdvTitre') || b.rappelRdv.titre;
+    b.rappelRdv.date = v('rdvDate');
+    b.rappelRdv.heure = v('rdvHeure');
+  }
   const champs = {};
   Object.keys(b.d.champs).forEach((_, i) => { const k = v('ck' + i); if (k) champs[k] = v('cv' + i); });
   b.d.champs = champs;
@@ -1137,6 +1244,7 @@ function vueReglages() {
         <p class="aide">Dans Google Cloud, l’origine autorisée à indiquer est :<br><b>${esc(url)}</b></p>
         <div class="champ"><label for="g-agenda">Agenda à utiliser</label><input id="g-agenda" name="agenda" value="${esc(r.agenda)}" placeholder="primary"></div>
         <p class="aide">« primary » = ton agenda principal. Tu peux mettre l’identifiant d’un autre agenda.</p>
+        <div class="champ"><label for="g-heure">Heure des alertes « prendre rendez-vous »</label><input id="g-heure" name="heureAlerte" type="time" value="${esc(r.heureAlerte || '09:00')}"></div>
         <label class="coche"><input type="checkbox" name="couleurs" ${r.couleurs ? 'checked' : ''}><span>Colorer les événements selon leur type</span></label>
         ${r.couleurs && !DEMO ? '<button type="button" class="pointille" data-action="recolorer">Appliquer les couleurs aux cartes existantes</button>' : ''}
         <label class="coche"><input type="checkbox" name="garderScreen" ${r.garderScreen ? 'checked' : ''}><span>Garder le screen d’origine dans Google Drive</span></label>
@@ -1216,6 +1324,71 @@ function preparerReprise(c, mois) {
   afficher(); window.scrollTo(0, 0);
   toast('Ajuste la date si tu as déjà le rendez-vous.');
 }
+function brouillonVide(parent, type) {
+  return {
+    id: null, parent, type, titre: '', lieu: '', dateDebut: '', heureDebut: '', dateFin: '', heureFin: '', rappels: [1440], pieces: [], incertains: [],
+    d: { adresse: '', reference: '', telephone: '', qrcode: '', qrformat: '', notes: '', idees: [], astuces: [], checklist: [], champs: {}, historique: [], prix: null, devise: 'EUR', recurrence: 0, suivi: '', suggestions: {}, role: '' }
+  };
+}
+function brouillonAlerte(echeance, r) {
+  const b = brouillonVide(echeance.id, 'echeance');
+  const fin = heureFinParDefaut(r.date, r.heure);
+  Object.assign(b, { titre: '⏰ ' + r.titre, dateDebut: r.date, heureDebut: r.heure, dateFin: fin.date, heureFin: fin.heure, rappels: [0] });
+  // 15 minutes suffisent : l'événement sert juste à faire sonner l'alerte
+  const d = new Date(`${r.date}T${r.heure}:00`); d.setMinutes(d.getMinutes() + 15);
+  b.dateFin = ymd(d) === r.date ? '' : ymd(d); b.heureFin = hm(d);
+  b.d.role = 'alerte-rdv';
+  b.d.notes = `Pense à prendre rendez-vous avant le ${fmtJourLong.format(new Date(echeance.debut))}.`;
+  return b;
+}
+function brouillonPriseRdv(echeance, r) {
+  const b = brouillonVide(echeance.id, 'echeance');
+  Object.assign(b, { titre: r.titre, dateDebut: r.date, heureDebut: '09:00', heureFin: '09:15', rappels: [0, 1440] });
+  b.d.role = 'prise-rdv';
+  b.d.notes = `Prendre rendez-vous avant le ${fmtJourLong.format(new Date(echeance.debut))}.${echeance.d.notes ? '\n' + echeance.d.notes : ''}`;
+  b.d.historique = [{ date: ymd(new Date()), action: 'Créé avec l’échéance' }];
+  return b;
+}
+// Quand le rendez-vous est obtenu, le rappel « prendre rendez-vous » ne sert plus
+async function proposerRetraitRappel(idEcheance) {
+  const ech = etat.cartes.find((x) => x.id === idEcheance);
+  const rappel = etat.cartes.find((x) => x.parent === idEcheance && x.d.role === 'prise-rdv');
+  // (l'alerte à heure fixe est retirée avec la tâche)
+  if (ech && ech.d.tache && confirm(`Rendez-vous ajouté. Supprimer la tâche « ${ech.d.tache.titre} »${ech.d.tache.alerteId ? ' et son alerte' : ''}, qui ne servent plus ?`)) {
+    try { await retirerTacheEtAlerte(ech.d.tache); await modifierCarte(ech.id, (b) => { b.d.tache = null; }, 'Tâche « prendre rendez-vous » supprimée'); toast('Tâche supprimée'); }
+    catch (e) { toast(e.message, 6000); }
+  }
+  if (rappel && confirm(`Supprimer aussi le rappel « ${rappel.titre} » ?`)) {
+    try { await supprimer(rappel.id); } catch (e) { toast(e.message, 6000); }
+  }
+}
+function ouvrirFeuilleTache(e, changer) {
+  const def = changer && e.d.tache ? { titre: e.d.tache.titre, date: e.d.tache.date, heure: e.d.tache.heure } : rappelRdvParDefaut({ titre: e.titre, dateDebut: ymd(new Date(e.debut)) }, 60);
+  const f = $('#feuille');
+  f.innerHTML = `<form id="form-tache" style="display:flex;flex-direction:column;gap:14px">
+    <h2 style="font-size:20px;font-weight:800">${changer ? 'Changer la tâche' : 'Tâche pour prendre rendez-vous'}</h2>
+    <div class="champ"><label for="t-titre">Titre</label><input id="t-titre" name="titre" value="${esc(def.titre)}" required></div>
+    <div class="deux">
+      <div class="champ"><label for="t-date">Jour</label><input id="t-date" name="date" type="date" value="${esc(def.date)}" required></div>
+      <div class="champ"><label for="t-heure">Alerte à</label><input id="t-heure" name="heure" type="time" value="${esc(def.heure || '')}"></div>
+    </div>
+    <p class="aide">Tâche dans Google Tasks, et alerte à l’heure choisie dans Google Agenda (laisse l’heure vide pour ne pas avoir d’alerte).</p>
+    <div class="boutons"><button type="button" class="bouton" data-ajout="fermer">Annuler</button><button type="submit" class="bouton noir">${changer ? 'Enregistrer' : 'Créer la tâche'}</button></div></form>`;
+  f.querySelector('#form-tache').addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const titre = ev.target.elements.titre.value.trim(), date = ev.target.elements.date.value, heure = ev.target.elements.heure.value;
+    f.close();
+    if (!titre || !date) return;
+    etat.chargement = 'Mise à jour de la tâche…'; afficher();
+    try {
+      if (changer && e.d.tache) await retirerTacheEtAlerte(e.d.tache);
+      await ajouterTachePriseRdv(etat.cartes.find((x) => x.id === e.id) || e, { titre, date, heure });
+      toast('Tâche enregistrée ✓'); vibrer(10);
+    } catch (err) { toast(err.message, 7000); }
+    etat.chargement = null; afficher();
+  });
+  if (!f.open) f.showModal();
+}
 async function recolorerTout() {
   if (DEMO) { toast('Pas en mode démo.'); return; }
   const cartes = etat.cartes.filter((c) => COULEURS_GOOGLE[c.type]);
@@ -1275,6 +1448,7 @@ $('#feuille').addEventListener('click', (e) => {
   if (btn.dataset.ajout === 'fermer') f.close(); else ouvrirFeuille(btn.dataset.ajout);
 });
 $('#feuille').addEventListener('submit', async (e) => {
+  if (e.target.id !== 'form-ajout') return;
   e.preventDefault();
   const form = e.target, type = form.querySelector('[data-type]').dataset.type;
   const texte = form.elements.texte.value.trim();
@@ -1350,6 +1524,19 @@ app.addEventListener('click', async (e) => {
   else if (a === 'voirPasses') { etat.voirPasses = !etat.voirPasses; afficher(); }
   else if (a === 'scanner') { lancerScan(null); }
   else if (a === 'scanner-ici') { lancerScan(etat.courante); }
+  else if (a === 'scanner-rdv') { etat.roleScan = 'rdv'; lancerScan(etat.courante); }
+  else if (a === 'ajouter-rdv') {
+    const e = etat.cartes.find((x) => x.id === etat.courante);
+    const b = brouillonVide(e.id, 'admin');
+    b.titre = 'Rendez-vous : ' + e.titre.replace(/\s*(expire|à refaire|à renouveler)\s*$/i, '');
+    b.rappels = [1440, 60]; b.d.role = 'rdv'; b.incertains = ['date_debut', 'heure_debut'];
+    b.d.checklist = (MODELES.echeance || []).slice(1).map((t) => ({ texte: t, fait: false }));
+    etat.brouillon = b; etat.scan = null; etat.vue = 'verifier'; afficher(); window.scrollTo(0, 0);
+  }
+  else if (a === 'creer-prise-rdv' || a === 'changer-tache') {
+    const e = etat.cartes.find((x) => x.id === etat.courante);
+    ouvrirFeuilleTache(e, a === 'changer-tache');
+  }
   else if (a === 'ajouter') { ouvrirFeuille(); }
   else if (a === 'actualiser') { await actualiserListe(); }
   else if (a === 'connecter') {
@@ -1358,9 +1545,9 @@ app.addEventListener('click', async (e) => {
     etat.chargement = null; afficher();
   }
   else if (a === 'annuler' && etat.file.length && confirm('Passer ce screen et lire le suivant ?')) { etat.brouillon = null; etat.scan = null; suivantDansFile(); }
-  else if (a === 'annuler') { etat.file = []; etat.fileTotal = 0; etat.vue = etat.cibleScan ? 'detail' : (etat.brouillon && etat.brouillon.id ? 'detail' : 'liste'); etat.brouillon = null; etat.scan = null; etat.cibleScan = null; afficher(); }
+  else if (a === 'annuler') { etat.roleScan = null; etat.file = []; etat.fileTotal = 0; etat.vue = etat.cibleScan ? 'detail' : (etat.brouillon && etat.brouillon.id ? 'detail' : 'liste'); etat.brouillon = null; etat.scan = null; etat.cibleScan = null; afficher(); }
   else if (a === 'modifier') { etat.brouillon = carteVersBrouillon(etat.cartes.find((x) => x.id === etat.courante)); etat.scan = null; etat.vue = 'verifier'; afficher(); window.scrollTo(0, 0); }
-  else if (a === 'type') { lireFormulaire(); const b = etat.brouillon; const ancien = typeDe(b.type).rappels.join(); b.type = el.dataset.type; if (b.rappels.join() === ancien && !b.id) b.rappels = [...typeDe(b.type).rappels]; afficher(); }
+  else if (a === 'type') { lireFormulaire(); const b = etat.brouillon; if (el.dataset.type === 'echeance' && !b.rappelRdv && !b.id) { b.type = 'echeance'; b.rappelRdv = rappelRdvParDefaut(b); } const ancien = typeDe(b.type).rappels.join(); b.type = el.dataset.type; if (b.rappels.join() === ancien && !b.id) b.rappels = [...typeDe(b.type).rappels]; afficher(); }
   else if (a === 'ajouter-champ') { lireFormulaire(); let k = 'Info', n = 1; while (k in etat.brouillon.d.champs) k = 'Info ' + (++n); etat.brouillon.d.champs[k] = ''; afficher(); }
   else if (a === 'retirer-champ') { lireFormulaire(); const cles = Object.keys(etat.brouillon.d.champs); delete etat.brouillon.d.champs[cles[Number(el.dataset.i)]]; afficher(); }
   else if (a === 'retirer') {
@@ -1375,6 +1562,7 @@ app.addEventListener('click', async (e) => {
     etat.chargement = 'Suppression…'; afficher();
     try {
       if (avecEnfants) for (const x of enfants) await supprimer(x.id);
+      if (c.d.tache) { try { await retirerTacheEtAlerte(c.d.tache); } catch { /* la tâche a peut-être déjà été supprimée */ } }
       await supprimer(c.id);
       etat.vue = c.parent ? 'detail' : 'liste'; etat.courante = c.parent; toast('Carte supprimée');
     } catch (err) { toast(err.message, 6000); }
@@ -1422,6 +1610,7 @@ app.addEventListener('submit', async (e) => {
     if (!r.modele) r.modele = MODELE_DEFAUT;
     r.theme = (f.querySelector('input[name=theme]:checked') || {}).value || 'auto';
     r.couleurs = f.elements.couleurs.checked;
+    r.heureAlerte = f.elements.heureAlerte.value || '09:00';
     r.pile = f.elements.pile.checked;
     r.teinte = f.elements.teinte.checked;
     r.compact = f.elements.compact.checked;
@@ -1438,7 +1627,11 @@ app.addEventListener('submit', async (e) => {
     const mode = f.elements.mode.value;
     const scan = etat.scan.brouillon;
     if (mode === 'nouvelle' || !carte) { etat.brouillon = scan; }
-    else if (mode === 'enfant') { scan.parent = carte.id; etat.brouillon = scan; }
+    else if (mode === 'enfant') {
+      scan.parent = carte.id;
+      if (etat.roleScan) { scan.d.role = etat.roleScan; if (scan.type === 'echeance') scan.type = 'admin'; delete scan.rappelRdv; }
+      etat.brouillon = scan;
+    }
     else {
       // Mise à jour : on garde la carte et on remplace par les infos nouvelles trouvées
       const b = carteVersBrouillon(carte);
@@ -1462,6 +1655,11 @@ app.addEventListener('submit', async (e) => {
     try {
       const c = await sauver(b);
       if (b.origineSuivi) await modifierCarte(b.origineSuivi, (o) => { o.d.suivi = c.id; }, 'Rendez-vous suivant créé');
+      if (b.type === 'echeance' && !b.id && !b.parent && b.rappelRdv && b.rappelRdv.actif && b.rappelRdv.date) {
+        try { await ajouterTachePriseRdv(c, b.rappelRdv); toast('Échéance et tâche « prendre rendez-vous » créées ✓'); }
+        catch (err) { toast('La tâche n’a pas pu être créée : ' + err.message, 7000); }
+      }
+      if (b.d.role === 'rdv' && b.parent) await proposerRetraitRappel(b.parent);
       etat.courante = c.id; etat.vue = 'detail'; etat.brouillon = null; etat.scan = null;
       toast('Enregistré dans ton agenda ✓');
       vibrer([12, 60, 12]);
@@ -1470,7 +1668,7 @@ app.addEventListener('submit', async (e) => {
         if (!etat.cibleScan) etat.cibleScan = c.parent || c.id;
         etat.chargement = null; afficher(); suivantDansFile(); return;
       }
-      etat.cibleScan = null; etat.fileTotal = 0;
+      etat.cibleScan = null; etat.fileTotal = 0; etat.roleScan = null;
     } catch (err) { toast(err.message, 7000); }
     etat.chargement = null; afficher(); window.scrollTo(0, 0);
   }
@@ -1488,7 +1686,7 @@ function donneesDemo() {
     ev({ id: 'd4', type: 'voyage', parent: 'd3', titre: 'Vol aller', dateDebut: j(40), heureDebut: '07:40', heureFin: '10:05', d: { qrcode: 'M1DUPONT/PIERRE EABC123', reference: 'ABC123' } }),
     ev({ id: 'd6', type: 'sortie', titre: 'Cinéma', dateDebut: j(0), heureDebut: '21:00', heureFin: '23:15', lieu: '[Nom du cinéma]', d: { adresse: '[Adresse du cinéma]', qrcode: 'CINE-SALLE4-RANG-F12', champs: { Salle: '4', Siège: 'F12' } } }),
     ev({ id: 'd7', type: 'sante', titre: 'Kiné', dateDebut: j(-400), heureDebut: '09:00', lieu: '[Cabinet]' }),
-    ev({ id: 'd8', type: 'echeance', titre: 'Passeport expire', dateDebut: j(300), heureDebut: '', rappels: [40320, 10080], d: { notes: 'Prendre rendez-vous à la commune 2 mois avant.' } }),
+    ev({ id: 'd8', type: 'echeance', titre: 'Carte d’identité expire', dateDebut: j(40), heureDebut: '', rappels: [40320, 10080], d: { notes: 'Renouvellement à la commune, sur rendez-vous.', tache: { id: 'tache-demo-1', titre: 'Prendre rendez-vous : Carte d’identité', date: j(-3), heure: '11:00' } } }),
     ev({ id: 'd9', type: 'sante', titre: 'Dentiste (contrôle)', dateDebut: j(-12), heureDebut: '10:00', lieu: 'Cabinet dentaire', d: { recurrence: 6, telephone: '[Téléphone du cabinet]' } }),
     ev({ id: 'd5', type: 'repas', titre: 'Resto entre amis', dateDebut: j(-6), heureDebut: '19:30', lieu: '[Restaurant]' })
   ].sort((a, z) => a.debut.localeCompare(z.debut));

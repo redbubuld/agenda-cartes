@@ -1,5 +1,5 @@
 // Service worker : fait marcher l'app hors ligne et reçoit les images partagées.
-const CACHE = 'agenda-cartes-v10'; // change ce numéro à chaque mise à jour
+const CACHE = 'agenda-cartes-v13'; // change ce numéro à chaque mise à jour
 const FICHIERS = [
   './', './index.html', './style.css', './app.js', './manifest.webmanifest',
   './lib/js-yaml.min.js', './lib/qrcode.js', './lib/jsQR.js', './lib/Sortable.min.js',
