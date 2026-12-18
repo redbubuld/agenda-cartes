@@ -1292,19 +1292,13 @@ const AJOUTS = {
   checklist: { t: 'Tâche check-list', s: 'À cocher, ex. « Passeport »',        ico: ICO.liste,   coul: '#0F7B6C', action: 'Tâche ajoutée' },
   idee:      { t: 'Idée à faire',     s: 'Une activité sans horaire précis',   ico: ICO.etoile,  coul: '#5B3FC4', action: 'Idée ajoutée' }
 };
+// Partir maintenant : ouvre directement Google Maps, avec ses réglages habituels
 function ouvrirPartir(c) {
   if (!c) return;
   const dest = encodeURIComponent(c.d.adresse || c.lieu);
-  const modes = [['transit', 'Transports en commun', ICO.ticket], ['driving', 'Voiture', ICO.itineraire], ['walking', 'À pied', ICO.lieu], ['bicycling', 'Vélo', ICO.etoile]];
-  const prefere = stock.lire('modeTrajet', 'transit');
-  modes.unshift(...modes.splice(Math.max(0, modes.findIndex((x) => x[0] === prefere)), 1));
-  const f = $('#feuille');
-  f.innerHTML = `<div style="display:flex;flex-direction:column;gap:14px">
-    <h2 style="font-size:20px;font-weight:800">Partir vers ${esc(c.lieu || c.d.adresse)}</h2>
-    <div class="feuille-grille">${modes.map(([m, t, ico]) => `<a class="feuille-choix" style="text-decoration:none;color:inherit" data-ajout="fermer" data-mode-trajet="${m}" target="_blank" rel="noopener"
-      href="https://www.google.com/maps/dir/?api=1&destination=${dest}&travelmode=${m}">${svg(ico, typeDe(c.type).couleur, 22)}${esc(t)}${m === prefere ? '<small>Ton choix habituel</small>' : ''}</a>`).join('')}</div>
-    <button class="bouton" data-ajout="fermer">Annuler</button></div>`;
-  if (!f.open) f.showModal();
+  if (!dest) { toast('Pas d’adresse sur cette carte.'); return; }
+  vibrer(8);
+  window.open(`https://www.google.com/maps/dir/?api=1&destination=${dest}`, '_blank', 'noopener');
 }
 function ajouterSuggestion(b, liste, x) {
   if (liste === 'checklist') { if (!b.d.checklist.some((c) => c.texte === x)) b.d.checklist.push({ texte: x, fait: false }); }
@@ -1441,8 +1435,6 @@ $('#feuille').addEventListener('click', (e) => {
     (sug.dataset.suggestion === '*' ? [...f.querySelectorAll('[data-suggestion]')] : [sug]).forEach((b) => b.remove());
     return;
   }
-  const trajet = e.target.closest('[data-mode-trajet]');
-  if (trajet) stock.ecrire('modeTrajet', trajet.dataset.modeTrajet);
   const btn = e.target.closest('[data-ajout]');
   if (!btn) return;
   if (btn.dataset.ajout === 'fermer') f.close(); else ouvrirFeuille(btn.dataset.ajout);
