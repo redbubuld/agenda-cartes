@@ -357,3 +357,4 @@ dialog#feuille::backdrop { background: rgba(20,20,25,.45); }
 .avert:first-of-type { border-top: none; padding-top: 0; }
 .avertissements .puce { background: #fff; color: #1B1B1F; border-color: var(--verif-bord); white-space: normal; height: auto; min-height: 36px; padding: 6px 12px; }
 .avertissements .aide { color: var(--verif-texte); opacity: .85; }
+.fait-bloc { border: 2px solid #0F7B6C; }

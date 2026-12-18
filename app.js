@@ -385,6 +385,7 @@ function versCarte(ev) {
       suggestions: nettoyerSuggestions(donnees.suggestions),
       role: donnees.role || '',
       uid: donnees.uid || '',
+      fait: donnees.fait ? String(donnees.fait) : '',
       tache: donnees.tache && donnees.tache.id ? { id: String(donnees.tache.id), titre: String(donnees.tache.titre || ''), date: String(donnees.tache.date || ''), heure: String(donnees.tache.heure || ''), alerteId: String(donnees.tache.alerteId || '') } : null
     }
   };
@@ -452,6 +453,7 @@ function construireDescription(b) {
   if (d.telephone) l.push('📞 ' + d.telephone);
   if (d.reference) l.push('🔖 Réf. ' + d.reference);
   Object.entries(d.champs || {}).forEach(([k, v]) => l.push(`• ${k} : ${v}`));
+  if (d.fait) l.push(`✅ Fait le ${d.fait}`);
   if (d.tache) l.push(`📋 Tâche : ${d.tache.titre} (${d.tache.date}${d.tache.heure ? ', alerte à ' + d.tache.heure : ''})`);
   if (d.notes) l.push('', d.notes);
   if (d.idees.length) { l.push('', 'À faire :'); d.idees.forEach((x) => l.push('• ' + x)); }
@@ -876,7 +878,7 @@ function quandTexte(c, long = false) {
 function vueCarte(c) {
   const T = typeDe(c.type);
   const n = joursAvant(new Date(c.debut));
-  const passee = joursAvant(new Date(c.fin)) < 0;
+  const passee = joursAvant(new Date(c.fin)) < 0 || !!c.d.fait;
   const enfants = etat.cartes.filter((x) => x.parent === c.id).length;
   const ajouts = enfants + c.d.idees.length + c.d.astuces.length + c.d.checklist.length;
   const badges = [];
@@ -887,6 +889,7 @@ function vueCarte(c) {
   if (bientot) badges.push(`<span class="badge jaune b-dans"><i class="pulse" aria-hidden="true"></i>Dans ${Math.ceil(minutes)} min</span>`);
   else if (enCours) badges.push(`<span class="badge b-dans"><i class="pulse fixe" aria-hidden="true"></i>En cours</span>`);
   else if (!passee) badges.push(`<span class="badge b-dans">${esc(texteDans(n))}</span>`);
+  if (c.d.fait) badges.unshift(`<span class="badge">✓ Fait le ${esc(fmtCourt.format(dateLocale(c.d.fait)))}</span>`);
   if (c.d.qrcode) badges.push('<span class="badge">Code</span>');
   if (ajouts) badges.push(`<span class="badge">${ajouts} ajout${ajouts > 1 ? 's' : ''}</span>`);
   const ticket = c.type === 'sortie' || c.type === 'voyage';
@@ -992,12 +995,13 @@ function vueListe() {
   const parType = (c) => etat.filtre === 'tous' || c.type === etat.filtre;
   const filtrees = parents.filter((c) => parType(c) && correspond(c));
   // Jour J : toutes les cartes du jour, y compris les réservations d'un voyage
-  const duJour = q ? [] : etat.cartes.filter((c) => parType(c) && estAujourdhui(c)).sort((a, z) => a.debut.localeCompare(z.debut));
-  const aVenirTout = filtrees.filter((c) => joursAvant(new Date(c.fin)) >= 0 && !duJour.includes(c));
+  const archivee = (c) => joursAvant(new Date(c.fin)) < 0 || (c.type === 'echeance' && !!c.d.fait) || (c.parent && etat.cartes.some((p) => p.id === c.parent && p.type === 'echeance' && p.d.fait));
+  const duJour = q ? [] : etat.cartes.filter((c) => parType(c) && estAujourdhui(c) && !archivee(c)).sort((a, z) => a.debut.localeCompare(z.debut));
+  const aVenirTout = filtrees.filter((c) => !archivee(c) && !duJour.includes(c));
   const aVenir = aVenirTout.filter((c) => c.type !== 'echeance');
   const echeances = aVenirTout.filter((c) => c.type === 'echeance');
   const aReprendre = etat.cartes.filter((c) => c.d.recurrence && !c.d.suivi && c.type !== 'echeance' && joursAvant(new Date(c.fin)) < 0 && joursAvant(new Date(c.fin)) > -90);
-  const passees = filtrees.filter((c) => joursAvant(new Date(c.fin)) < 0).reverse();
+  const passees = filtrees.filter(archivee).sort((a, z) => (z.d.fait || z.debut).localeCompare(a.d.fait || a.debut));
   const mois = new Intl.DateTimeFormat('fr-BE', { month: 'long', year: 'numeric' }).format(new Date());
   let corps = '';
   if (!pret) {
@@ -1026,7 +1030,7 @@ function vueListe() {
     } else if (etat.affichage === 'mois') {
       corps += vueMois(etat.cartes.filter(parType));
     } else {
-      etat.cartes.filter((c) => c.type === 'echeance' && c.d.tache && !etat.cartes.some((e) => e.parent === c.id && e.d.role === 'rdv') && joursAvant(dateLocale(c.d.tache.date)) <= 0)
+      etat.cartes.filter((c) => c.type === 'echeance' && !c.d.fait && c.d.tache && !etat.cartes.some((e) => e.parent === c.id && e.d.role === 'rdv') && joursAvant(dateLocale(c.d.tache.date)) <= 0)
         .forEach((c) => {
           const n = -joursAvant(dateLocale(c.d.tache.date));
           corps += `<button class="bandeau" style="text-align:left;border:none;width:100%" data-action="ouvrir" data-id="${esc(c.id)}">${svg(ICO.liste, typeDe(c.type).couleur)}<span><b>${esc(c.titre)}</b> : pense à prendre rendez-vous${n > 0 ? ` (prévu il y a ${n} jour${n > 1 ? 's' : ''})` : ' aujourd’hui'}.</span>${svg('M9 6l6 6-6 6', 'currentColor', 18)}</button>`;
@@ -1054,7 +1058,7 @@ function vueListe() {
       if (passees.length) {
         // Archives rangées par année (ouvertes automatiquement pendant une recherche)
         const annees = {};
-        passees.forEach((c) => { const a = new Date(c.debut).getFullYear(); (annees[a] = annees[a] || []).push(c); });
+        passees.forEach((c) => { const a = c.d.fait ? Number(c.d.fait.slice(0, 4)) : new Date(c.debut).getFullYear(); (annees[a] = annees[a] || []).push(c); });
         corps += `<span class="section-titre">Archives</span>`;
         Object.keys(annees).sort((a, z) => z - a).forEach((a) => {
           const ouvert = q || etat.anneesOuvertes.includes(a);
@@ -1111,6 +1115,11 @@ function vueDetail() {
     const rdv = enfants.find((e) => e.d.role === 'rdv');
     const etape = (num, fait, titre, contenu) => `<div class="etape${fait ? ' faite' : ''}"><span class="num" style="${fait ? `background:${T.couleur};color:#fff` : ''}">${fait ? svg(ICO.coche, '#fff', 14, 3) : num}</span><div class="etape-txt"><b>${titre}</b>${contenu}</div></div>`;
     const sousCarte = (e) => `<button class="sous-carte" style="background:${T.couleur}14" data-action="ouvrir" data-id="${esc(e.id)}"><span class="txt"><b>${esc(e.titre)}</b><small>${esc(quandTexte(e))}</small></span>${svg('M9 6l6 6-6 6', 'currentColor', 18)}</button>`;
+    if (c.d.fait) {
+      blocRenouvellement = `<div class="bloc fait-bloc"><div class="bloc-titre">${svg(ICO.coche, '#0F7B6C', 20, 2.6)}Fait le ${esc(fmtJourLong.format(dateLocale(c.d.fait)))}</div>
+        <p class="aide">Cette échéance est rangée dans les archives et ne t’envoie plus de rappels. Scanne ton nouveau document pour suivre sa prochaine date d’expiration.</p>
+        <div class="boutons"><button class="bouton noir" data-action="scanner">${svg(ICO.scan, '#FFE08A', 18)}Scanner le nouveau document</button><button class="bouton" data-action="defaire">Annuler « fait »</button></div></div>`;
+    } else
     blocRenouvellement = (`<div class="bloc"><div class="bloc-titre">${svg(ICO.liste, T.couleur, 18)}Renouvellement</div>
       ${etape(1, !!rdv, 'Prendre rendez-vous', rdv ? '<small>Fait : le rendez-vous est pris.</small>'
         : c.d.tache ? (() => {
@@ -1122,7 +1131,8 @@ function vueDetail() {
         : prise ? sousCarte(prise)
         : `<button class="bouton" data-action="creer-prise-rdv">${svg(ICO.plus, 'currentColor', 18)}Créer la tâche</button>`)}
       ${etape(2, !!rdv, 'Rendez-vous', rdv ? sousCarte(rdv) : `<div class="boutons"><button class="bouton noir" data-action="scanner-rdv">${svg(ICO.scan, '#FFE08A', 18)}Scanner la confirmation</button><button class="bouton" data-action="ajouter-rdv">À la main</button></div>`)}
-      ${etape(3, joursAvant(new Date(c.debut)) < 0, 'Expiration', `<small>${esc(fmtJourLong.format(new Date(c.debut)))}</small>`)}
+      ${etape(3, !!c.d.fait || joursAvant(new Date(c.debut)) < 0, 'Expiration', `<small>${esc(fmtJourLong.format(new Date(c.debut)))}</small>`)}
+      <button class="bouton noir" data-action="fait" style="background:#0F7B6C;border-color:#0F7B6C">${svg(ICO.coche, '#fff', 18, 2.6)}C’est fait : document renouvelé</button>
     </div>`);
   }
   const autresEnfants = c.type === 'echeance' ? enfants.filter((e) => !e.d.role) : enfants;
@@ -1205,7 +1215,7 @@ function vueDetail() {
       <span class="type">${esc(T.nom)}${parent ? ` · ${esc(parent.titre)}` : ''}</span>
       <h1>${esc(c.titre)}</h1>
       <span class="quand">${esc(quandTexte(c, true))}</span>
-      ${n >= 0 ? `<div class="badges" style="margin-top:8px"><span class="badge jaune">${esc(texteDans(n))}</span>${c.rappels.map((m) => `<span class="badge">${esc(nomRappel(m))}</span>`).join('')}</div>` : ''}
+      ${c.d.fait ? `<div class="badges" style="margin-top:8px"><span class="badge jaune">✓ Fait le ${esc(fmtCourt.format(dateLocale(c.d.fait)))}</span></div>` : n >= 0 ? `<div class="badges" style="margin-top:8px"><span class="badge jaune">${esc(texteDans(n))}</span>${c.rappels.map((m) => `<span class="badge">${esc(nomRappel(m))}</span>`).join('')}</div>` : ''}
     </header>
     <div class="page" style="padding-top:18px">${blocs.join('')}</div>
     ${etat.edition ? `<div class="barre-bas">
@@ -1480,7 +1490,7 @@ function verifierCarte(b) {
       .slice(0, 2).forEach((c) => av.push({ texte: `Attention, tu as déjà « ${c.titre} » à ${heureTexte(new Date(c.debut))} ce jour-là.` }));
   }
   // 2. Document d'identité qui expire avant (ou pendant) un voyage
-  const docs = etat.cartes.filter((c) => c.type === 'echeance' && !c.parent && DOC_IDENTITE.test(normal(c.titre)));
+  const docs = etat.cartes.filter((c) => c.type === 'echeance' && !c.d.fait && !c.parent && DOC_IDENTITE.test(normal(c.titre)));
   const voyages = b.type === 'voyage' ? [{ titre: b.titre, debut: bo.debut, fin: new Date(bo.fin - 1), moi: true }]
     : b.type === 'echeance' && DOC_IDENTITE.test(normal(b.titre))
       ? etat.cartes.filter((c) => c.type === 'voyage' && !c.parent && joursAvant(new Date(c.fin)) >= 0).map((c) => ({ titre: c.titre, debut: new Date(c.debut), fin: new Date(c.fin) }))
@@ -1737,6 +1747,21 @@ function ouvrirReporter(c) {
     <button class="bouton" data-ajout="fermer">Fermer</button></div>`;
   if (!f.open) f.showModal();
 }
+// Échéance traitée : on note la date, on coupe ses rappels et on la range dans les archives
+async function marquerFait(c) {
+  if (!c) return;
+  const aujourdhui = ymd(new Date());
+  if (!confirm(`Marquer « ${c.titre} » comme fait aujourd’hui (${fmtJourLong.format(new Date())}) ? La carte ira dans les archives et ne t’enverra plus de rappels.`)) return;
+  etat.chargement = 'Enregistrement…'; afficher();
+  try {
+    if (c.d.tache) { try { await retirerTacheEtAlerte(c.d.tache); } catch { /* déjà supprimée */ } }
+    await modifierCarte(c.id, (b) => { b.d.fait = aujourdhui; b.d.tache = null; b.rappels = []; }, 'Renouvellement fait');
+    toast('Bravo, c’est fait ✓ Rangé dans les archives.');
+    vibrer([12, 60, 12]);
+    confettis([typeDe(c.type).couleur, '#FFE08A', '#7FD1B9', '#F4A259']);
+  } catch (e) { toast(e.message, 6000); }
+  etat.chargement = null; afficher();
+}
 async function recolorerTout() {
   if (DEMO) { toast('Pas en mode démo.'); return; }
   const cartes = etat.cartes.filter((c) => COULEURS_GOOGLE[c.type]);
@@ -1947,6 +1972,11 @@ app.addEventListener('click', async (e) => {
   else if (a === 'reprendre-non') { await modifierCarte(etat.courante, (b) => { b.d.suivi = 'non'; }, null); }
 
   else if (a === 'partager') { partagerCarte(); }
+  else if (a === 'fait') { await marquerFait(etat.cartes.find((x) => x.id === etat.courante)); }
+  else if (a === 'defaire') {
+    await modifierCarte(etat.courante, (b) => { b.d.fait = ''; b.rappels = [...typeDe('echeance').rappels]; }, 'Remise dans les échéances');
+    toast('Échéance remise en cours');
+  }
   else if (a.startsWith('gf-')) {
     lireFormulaire();
     const b = etat.brouillon;
